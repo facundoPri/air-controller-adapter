@@ -9,10 +9,15 @@
 # Signing is optional. Without the secrets below the app is ad-hoc signed: the
 # UI and offline mapping editor work, but macOS refuses to enable the managed
 # reader, so a real remote cannot be read. Repository secrets used if present:
-#   MACOS_CERTIFICATE_P12     base64 of a Developer ID Application .p12
+#   MACOS_CERTIFICATE_P12     base64 of a .p12 with the signing certificate and key
 #   MACOS_CERTIFICATE_PASSWORD  password of that .p12
-#   MACOS_SIGN_IDENTITY       e.g. "Developer ID Application: Name (TEAMID)"
+#   MACOS_SIGN_IDENTITY       identity name or SHA-1 from `security find-identity`
 #   NOTARY_APPLE_ID, NOTARY_TEAM_ID, NOTARY_PASSWORD (app-specific password)
+# Either certificate type enables the reader, because it only needs a Team ID:
+# - "Apple Development" (free Personal Team): cannot be notarized, so leave the
+#   NOTARY_* secrets unset. Gatekeeper asks for Open Anyway on first launch and
+#   the certificate expires yearly; renew it and update the secrets.
+# - "Developer ID Application" (paid program): add NOTARY_* to notarize.
 name: Release
 
 on:
