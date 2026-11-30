@@ -86,4 +86,4 @@ The build refuses to overwrite an existing candidate. Ad-hoc signing cannot enab
 
 ## License
 
-An open-source license has not yet been selected for the project's own code. Dependencies retain their licenses; their notices are included in the download. Third-party license texts and author names are preserved as supplied upstream.
+ACA's own code is released under the [MIT License](LICENSE). Dependencies retain their licenses; their notices are included in the download. Third-party license texts and author names are preserved as supplied upstream.
