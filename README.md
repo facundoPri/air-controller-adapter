@@ -6,6 +6,10 @@ Customize your **Motorola Ready For Air Remote MR-01** with a native Mac app bui
 
 ![ACA button editor with the interactive 3D MR-01](assets/screenshots/aca-buttons.jpg)
 
+| Virtual keyboard | Connection and permissions |
+| --- | --- |
+| ![ACA's floating virtual keyboard in preview mode](assets/screenshots/aca-keyboard.jpg) | ![Connection view with the setup checklist and permission status](assets/screenshots/aca-connection.jpg) |
+
 ## Keyboard preview
 
 [**Download v0.1.0-preview.4**](https://github.com/facundoPri/air-controller-adapter/releases/tag/v0.1.0-preview.4) · [Release notes](RELEASE_NOTES.md) · [All releases](https://github.com/facundoPri/air-controller-adapter/releases)
