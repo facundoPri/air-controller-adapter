@@ -319,8 +319,17 @@ impl StudioApp {
             .child(row(
                 if cfg!(feature = "managed-reader") { "ACA · Accessibility" } else { "Studio · Accessibility" },
                 requirement(Some(p.accessibility), "Allowed", "Not allowed", ""),
-                (!p.accessibility)
-                    .then(|| settings("open-accessibility", "accessibility", cx).into_any_element()),
+                (!p.accessibility).then(|| {
+                    Button::new("grant-accessibility")
+                        .label("Grant access")
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.report("connection", permissions::grant_accessibility());
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                }),
             ))
             .child(row(
                 if cfg!(feature = "managed-reader") { "Reader · Input Monitoring" } else { "Capture · Input Monitoring" },

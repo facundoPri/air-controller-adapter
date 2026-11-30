@@ -1323,9 +1323,7 @@ impl Studio {
                 Some(SetupAction::RequestReaderInput) => {
                     self.connection_command(ConnectionCommand::RequestReaderInput)
                 }
-                Some(SetupAction::Accessibility) => {
-                    crate::permissions::open_settings("accessibility")
-                }
+                Some(SetupAction::Accessibility) => crate::permissions::grant_accessibility(),
                 Some(SetupAction::BluetoothPermission) => {
                     crate::permissions::open_settings("bluetooth")
                 }

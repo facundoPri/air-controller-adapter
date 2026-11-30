@@ -67,7 +67,7 @@ pub fn primary(s: &ConnectionStatus) -> Option<NextStep> {
             "Request reader access",
             Step::Run(ConnectionCommand::RequestReaderInput),
         ),
-        SetupAction::Accessibility => next("Open Accessibility", resolve()),
+        SetupAction::Accessibility => next("Grant Accessibility", resolve()),
         SetupAction::BluetoothPermission => next("Allow Bluetooth", resolve()),
         SetupAction::BluetoothSettings => next("Open Bluetooth Settings", resolve()),
         SetupAction::DiscoverRemote => {
