@@ -9,6 +9,8 @@ DIST="${READY_AIR_DIST:-$ROOT/dist/unified}"
 # Never overwrite the native-verified rollback pair.
 case "$DIST/" in *'/cpu-fix/'*) echo 'Refusing to overwrite the verified rollback build' >&2; exit 2 ;; esac
 IDENTITY="${READY_AIR_SIGN_IDENTITY:--}"
+# Notarization needs a secure timestamp; local builds skip the network call.
+TIMESTAMP="${READY_AIR_TIMESTAMP:---timestamp=none}"
 case "$DIST/" in *'/service-gate/'*) ;; *)
     if [ "${ACA_NATIVE_PROBE:-0}" = 1 ]; then echo 'Native diagnostic builds belong in dist/service-gate only' >&2; exit 2; fi ;;
 esac
@@ -74,7 +76,7 @@ cat > "$APP/Contents/Library/LaunchDaemons/dev.facundo.ReadyForAirCapture.plist"
 </dict></plist>
 PLIST
 for bundle in "$READER" "$APP"; do
-    codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$bundle"
+    codesign --force --options runtime "$TIMESTAMP" --sign "$IDENTITY" "$bundle"
     codesign --verify --strict "$bundle"
 done
 codesign --verify --deep --strict "$APP"
