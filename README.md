@@ -21,12 +21,22 @@ The keyboard implementation and automated tests are available, but native text i
 1. Back up `~/Library/Application Support/ReadyForAirLab/` before upgrading. Keep your previous application and configuration backup for rollback.
 2. If using an existing single-app candidate, choose **Disconnect**, wait for cleanup, then **Connection → Diagnostics → Remove background service** and wait for success before quitting or replacing it. Quitting alone leaves the service registered. Quit both apps if upgrading from the legacy Studio/Capture pair.
 3. Extract the ZIP and move the complete `ACA.app` to a stable location such as Applications. Keep the embedded reader inside the app. Do not run older ACA versions alongside it.
-4. Open ACA. If macOS blocks it, follow [Apple's instructions for opening an app from an unidentified developer](https://support.apple.com/102445). If **Open Anyway** is unavailable, record the message; do not disable Gatekeeper globally.
+4. Open ACA. The first launch is blocked because the app is not notarized; see [First launch of an unnotarized build](#first-launch-of-an-unnotarized-build). Do not disable Gatekeeper globally.
 5. In **Connection**, choose **Enable ACA** to register the embedded reader. Approve its background service in macOS Login Items & Extensions if requested.
 6. Grant Input Monitoring to ACA and its embedded **ACA Reader.app**, and Accessibility to ACA. The reader is inside `ACA.app/Contents/Library/Helpers/`; use Finder's **Show Package Contents** if it must be added manually. This setup flow is still unfinished. Bluetooth and Automation may also be requested for their respective features.
 7. For a new remote, hold **Back + OK** until the LED flashes. Choose **Connection → Pair a remote** to search directly, even when the MR-01 is absent from Bluetooth Settings. **Search again** retries a failed search inside ACA. These controls preserve mappings and macOS pairings while clearing ACA’s previous device selection. Check actual button activity: a BLE link or authenticated reader alone does not establish working capture.
 
 After granting reader Input Monitoring, **Retry** may retain a stale Denied result. If that happens, disconnect, wait for cleanup, remove the background service through Diagnostics, and explicitly enable it again. A real reader restart recovered the observed QA instance. Avoid repeated permission toggling.
+
+### First launch of an unnotarized build
+
+macOS shows *“ACA” Not Opened* or *Apple could not verify “ACA” is free of malware*. This is expected for a build that Apple has not notarized. You only need to approve it once per version:
+
+1. Try to open ACA once and dismiss the warning with **Done** (not **Move to Trash**).
+2. Open **System Settings → Privacy & Security** and scroll to **Security**. Next to *“ACA” was blocked…*, choose **Open Anyway**, then confirm with your password or Touch ID.
+3. Open ACA again and choose **Open** if asked.
+
+The button appears for about an hour after the blocked attempt. If it is missing, try opening ACA again first. Apple documents the same steps in [Open a Mac app from an unknown developer](https://support.apple.com/102445). On macOS 14 and earlier, Control-click ACA in Finder and choose **Open** instead.
 
 ## Use the virtual keyboard
 
@@ -82,7 +92,25 @@ READY_AIR_SIGN_IDENTITY='<Apple signing identity>' sh script/build_unified.sh
 READY_AIR_DIST="$PWD/dist/preview.4" sh script/package_unified.sh
 ```
 
-The build refuses to overwrite an existing candidate. Ad-hoc signing cannot enable the managed service. Packaging checks the app and reader signatures, matching build IDs and Apple Silicon architecture, then extracts and verifies the ZIP. It does not install, register or publish anything. The executable supports `--build-info`, `--verify-capture`, `--service-status` and a bounded `--probe-reader` diagnostic that reads reports without executing mappings. Probe builds cannot be packaged for use.
+The build refuses to overwrite an existing candidate. Ad-hoc signing cannot enable the managed service; see [Signing options](#signing-options). Packaging checks the app and reader signatures, matching build IDs and Apple Silicon architecture, then extracts and verifies the ZIP. It does not install, register or publish anything. The executable supports `--build-info`, `--verify-capture`, `--service-status` and a bounded `--probe-reader` diagnostic that reads reports without executing mappings. Probe builds cannot be packaged for use.
+
+### Signing options
+
+The reader service only trusts an app signed with an Apple certificate that carries a Team ID. Which certificate you use changes what works:
+
+| Signature | Reads the remote | Permissions after rebuilding | First launch on another Mac |
+| --- | --- | --- | --- |
+| Ad-hoc (`-`, the default) | No: the service cannot be enabled | Lost on every build | Open Anyway |
+| Apple Development (free Apple ID) | Yes | Kept | Open Anyway |
+| Developer ID + notarization (paid Apple Developer Program) | Yes | Kept | Opens normally |
+
+To build with a free Apple Development certificate:
+
+1. In Xcode, open **Settings → Accounts**, add your Apple ID, select its *Personal Team*, choose **Manage Certificates…**, then **+ → Apple Development**.
+2. Find the identity: `security find-identity -v -p codesigning`.
+3. Pass its name or SHA-1 to the build: `READY_AIR_SIGN_IDENTITY='Apple Development: … (…)' sh script/build_unified.sh`.
+
+Free certificates expire after one year and cannot be notarized, so other Macs still need **Open Anyway** on the first launch. Releases made by the GitHub workflow say in their notes which signature they use. For releases, set `READY_AIR_TIMESTAMP=--timestamp` so that the signature stays valid after the certificate expires.
 
 ## License
 
