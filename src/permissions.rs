@@ -168,3 +168,68 @@ pub fn request_input() -> bool {
     }
     unsafe { IOHIDRequestAccess(1) }
 }
+
+/// The `.app` bundle that contains `exe` (`ACA.app/Contents/MacOS/<exe>`), if any.
+pub fn app_bundle(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let bundle = exe.ancestors().nth(3)?;
+    let inside =
+        exe.parent()?.file_name()? == "MacOS" && exe.parent()?.parent()?.file_name()? == "Contents";
+    (inside && bundle.extension()? == "app").then(|| bundle.to_path_buf())
+}
+
+/// Explicit "Grant access" for Accessibility: ask macOS to list ACA, open the right
+/// Settings pane and reveal the app in Finder so it can be dragged into the list.
+pub fn grant_accessibility() -> Result<String, String> {
+    if crate::native_input::trusted() {
+        return Ok("Accessibility is already allowed for ACA.".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn aca_request_accessibility() -> bool;
+        }
+        if unsafe { aca_request_accessibility() } {
+            return Ok("Accessibility is already allowed for ACA.".into());
+        }
+    }
+    open_settings("accessibility")?;
+    let bundle = std::env::current_exe()
+        .ok()
+        .and_then(|exe| app_bundle(&exe));
+    let revealed = bundle.is_some_and(|app| {
+        std::process::Command::new("/usr/bin/open")
+            .arg("-R")
+            .arg(app)
+            .status()
+            .is_ok_and(|s| s.success())
+    });
+    Ok(if revealed {
+        "In Privacy & Security → Accessibility, turn on ACA. If ACA is not listed, drag ACA from the Finder window into the list, then turn it on. This status updates by itself."
+    } else {
+        "In Privacy & Security → Accessibility, turn on ACA. If ACA is not listed, choose + and add the ACA app. This status updates by itself."
+    }
+    .into())
+}
+
+#[cfg(test)]
+mod bundle_tests {
+    use super::app_bundle;
+    use std::path::Path;
+    #[test]
+    fn finds_the_enclosing_app_only_for_bundled_executables() {
+        assert_eq!(
+            app_bundle(Path::new(
+                "/Applications/ACA.app/Contents/MacOS/ReadyForAirStudio"
+            )),
+            Some("/Applications/ACA.app".into())
+        );
+        assert_eq!(
+            app_bundle(Path::new("/repo/target/debug/ready-for-air")),
+            None
+        );
+        assert_eq!(
+            app_bundle(Path::new("/x/Tool.app/Contents/Helpers/tool")),
+            None
+        );
+    }
+}

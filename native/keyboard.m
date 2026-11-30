@@ -198,3 +198,11 @@ void aca_keyboard_panel_move(const char *title, double x, double y) {
         }
     }
 }
+
+/// Shows macOS's own Accessibility prompt, which also adds ACA (switched off) to the list.
+bool aca_request_accessibility(void) {
+    @autoreleasepool {
+        NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
+        return AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+    }
+}
