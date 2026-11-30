@@ -1,0 +1,139 @@
+# Build ACA.app on a tag push and publish a GitHub prerelease with generated notes.
+#
+#   git tag v0.1.0-preview.5 && git push origin v0.1.0-preview.5
+#
+# Any commit can be tagged (main or a PR branch head). The tag must match the
+# Cargo.toml version with a leading "v". Manual runs build the ZIP as a workflow
+# artifact without publishing a release.
+#
+# Signing is optional. Without the secrets below the app is ad-hoc signed: the
+# UI and offline mapping editor work, but macOS refuses to enable the managed
+# reader, so a real remote cannot be read. Repository secrets used if present:
+#   MACOS_CERTIFICATE_P12     base64 of a .p12 with the signing certificate and key
+#   MACOS_CERTIFICATE_PASSWORD  password of that .p12
+#   MACOS_SIGN_IDENTITY       identity name or SHA-1 from `security find-identity`
+#   NOTARY_APPLE_ID, NOTARY_TEAM_ID, NOTARY_PASSWORD (app-specific password)
+# Either certificate type enables the reader, because it only needs a Team ID:
+# - "Apple Development" (free Personal Team): cannot be notarized, so leave the
+#   NOTARY_* secrets unset. Gatekeeper asks for Open Anyway on first launch and
+#   the certificate expires yearly; renew it and update the secrets.
+# - "Developer ID Application" (paid program): add NOTARY_* to notarize.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    env:
+      HAS_SIGNING: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+      HAS_NOTARY: ${{ secrets.NOTARY_PASSWORD != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Resolve version
+        id: version
+        run: |
+          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+            [ "$tag" = "v$crate" ] || { echo "Tag $tag does not match Cargo.toml version $crate" >&2; exit 1; }
+          else
+            tag="v$crate-dev.${GITHUB_SHA::7}"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Import signing certificate
+        if: env.HAS_SIGNING == 'true'
+        env:
+          P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          kc_pass=$(uuidgen)
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$kc_pass" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$kc_pass" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$kc_pass" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+
+      - name: Build ACA.app
+        env:
+          ACA_VIRTUAL_KEYBOARD: "1"
+          ACA_BUILD_ID: ${{ steps.version.outputs.tag }}
+          READY_AIR_PROFILE: release
+          READY_AIR_DIST: ${{ github.workspace }}/dist/ci
+          SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          if [ "$HAS_SIGNING" = true ]; then
+            export READY_AIR_SIGN_IDENTITY="$SIGN_IDENTITY" READY_AIR_TIMESTAMP=--timestamp
+          fi
+          sh script/build_unified.sh
+
+      - name: Notarize and staple
+        if: env.HAS_SIGNING == 'true' && env.HAS_NOTARY == 'true'
+        env:
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+        run: |
+          ditto -c -k --keepParent dist/ci/ACA.app "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --wait \
+            --apple-id "$NOTARY_APPLE_ID" --team-id "$NOTARY_TEAM_ID" --password "$NOTARY_PASSWORD"
+          xcrun stapler staple dist/ci/ACA.app
+
+      - name: Package
+        id: package
+        env:
+          READY_AIR_DIST: ${{ github.workspace }}/dist/ci
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          sh script/package_unified.sh
+          name="ACA-$TAG-macos-arm64.zip"
+          mv dist/releases/local/ACA-local-*-macos-arm64.zip "dist/$name"
+          (cd dist && shasum -a 256 "$name" > SHA256SUMS.txt)
+          echo "zip=dist/$name" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ACA-${{ steps.version.outputs.tag }}-macos-arm64
+          path: |
+            ${{ steps.package.outputs.zip }}
+            dist/SHA256SUMS.txt
+
+      - name: Publish prerelease
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          ZIP: ${{ steps.package.outputs.zip }}
+        run: |
+          if [ "$HAS_SIGNING" = true ] && [ "$HAS_NOTARY" = true ]; then
+            signing="Signed with Developer ID and notarized by Apple."
+          elif [ "$HAS_SIGNING" = true ]; then
+            signing="Signed, but **not notarized**: Gatekeeper will ask for Open Anyway."
+          else
+            signing="**Ad-hoc signed, not notarized.** Gatekeeper will block the first launch (System Settings → Privacy & Security → Open Anyway). The background reader cannot be enabled in this build, so it is only useful to preview the interface and edit mappings offline."
+          fi
+          {
+            echo "Apple Silicon only. Download \`$(basename "$ZIP")\` below; the source archives are not applications."
+            echo
+            echo "$signing"
+            echo
+            echo "See the [README](https://github.com/$GITHUB_REPOSITORY#install-and-connect) for installation and permissions."
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" "$ZIP" dist/SHA256SUMS.txt \
+            --title "ACA $TAG" --prerelease --generate-notes --notes-file "$RUNNER_TEMP/notes.md"
