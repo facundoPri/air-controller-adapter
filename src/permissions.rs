@@ -342,7 +342,7 @@ fn show_guide(title: &str, detail: &str, bundle: &std::path::Path) {
         }
         crate::launch_log::write(&format!(
             "permission helper for {} visible={}",
-            bundle.display(),
+            bundle.file_name().unwrap_or_default().to_string_lossy(),
             unsafe { aca_permission_guide_visible() }
         ));
     }

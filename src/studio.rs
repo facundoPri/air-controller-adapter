@@ -193,6 +193,23 @@ pub enum Action {
         steps: Vec<Action>,
     },
 }
+impl Action {
+    /// Variant name only: diagnostics never record shortcuts, scripts or commands.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Disabled => "disabled",
+            Self::Shortcut { .. } => "shortcut",
+            Self::System { .. } => "system",
+            #[cfg(feature = "virtual-keyboard")]
+            Self::Keyboard { .. } => "keyboard",
+            Self::Scroll { .. } => "scroll",
+            Self::AppleScript { .. } => "applescript",
+            Self::Shell { .. } => "shell",
+            Self::Macro { .. } => "macro",
+        }
+    }
+}
 // Empty struct variants reject unexpected fields; serde's internally tagged
 // unit variants otherwise accept and silently discard them.
 impl<'de> Deserialize<'de> for Action {
@@ -1400,6 +1417,11 @@ impl Studio {
         }
         let result = crate::permissions::grant(kind);
         self.permission_guide = result.is_ok().then_some(kind);
+        if kind == crate::permissions::Grant::ReaderInput && self.capture_service {
+            // Also restarts the reader recheck at its fastest pace.
+            self.reader_permission_request
+                .store(true, Ordering::Release);
+        }
         self.diagnostic(&format!(
             "grant {kind:?} result={result:?} {}",
             self.permission_summary()
@@ -2206,10 +2228,10 @@ impl Studio {
                         #[cfg(not(feature = "virtual-keyboard"))]
                         let session = None;
                         self.diagnostic(&format!(
-                            "button {} profile={} action={:?}",
+                            "button {} profile={} action={}",
                             button.label(),
                             profile.label(),
-                            self.action(button, profile)
+                            self.action(button, profile).kind()
                         ));
                         self.dispatch_session(button, profile, at, session);
                     } else {

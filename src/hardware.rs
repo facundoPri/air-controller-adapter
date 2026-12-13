@@ -403,8 +403,11 @@ pub fn listen(
     })
 }
 
-/// How often a reader that reports missing Input Monitoring is restarted.
-const READER_RECHECK: Duration = Duration::from_secs(5);
+/// How long to wait before restarting a reader that reports missing Input
+/// Monitoring: 5 s after a request, backing off to once a minute.
+fn recheck_delay(rechecks: u32) -> Duration {
+    Duration::from_secs((5u64 << rechecks.min(4)).min(60))
+}
 
 /// What the app last told the UI about the reader, plus recheck timing.
 #[derive(Default)]
@@ -412,6 +415,7 @@ struct ReaderState {
     available: bool,
     access: crate::permissions::Access,
     rechecked: Option<Instant>,
+    rechecks: u32,
     reconnecting: Option<Instant>,
 }
 
@@ -430,12 +434,18 @@ fn service_tick(
         // macOS keeps telling a running reader that Input Monitoring is
         // missing after it was allowed. While it says so, start a fresh
         // reader every few seconds; the old one exits after its session.
-        if broker.available()
+        if reader_permission_request.load(Ordering::Acquire) {
+            // The person just asked for reader access: recheck at full pace.
+            available.rechecks = 0;
+        }
+        if cfg!(feature = "managed-reader")
+            && broker.available()
             && broker.input_access == crate::permissions::Access::Denied
             && available
                 .rechecked
-                .is_none_or(|t| t.elapsed() >= READER_RECHECK)
+                .is_none_or(|t| t.elapsed() >= recheck_delay(available.rechecks))
         {
+            available.rechecks = available.rechecks.saturating_add(1);
             available.rechecked = Some(std::time::Instant::now());
             available.reconnecting = Some(std::time::Instant::now());
             broker.reconnect();
@@ -996,7 +1006,12 @@ mod tests {
         service_tick(&mut broker, &mut available, &events, &stop, &request);
         assert_eq!(next_command(&mut peer), None);
     }
-    #[cfg(target_os = "macos")]
+    #[test]
+    fn reader_recheck_backs_off_to_once_a_minute() {
+        let delays: Vec<u64> = (0..7).map(|n| recheck_delay(n).as_secs()).collect();
+        assert_eq!(delays, [5, 10, 20, 40, 60, 60, 60]);
+    }
+    #[cfg(all(target_os = "macos", feature = "managed-reader"))]
     #[test]
     fn denied_reader_is_restarted_quietly_to_recheck_input_monitoring() {
         use std::io::Write;

@@ -67,14 +67,15 @@ static NSTextField *label(NSString *text, NSFont *font, NSColor *color) {
 // System Settings opens asynchronously; sit beside its window once it exists.
 static void place_beside_settings(NSUInteger generation, int attempt) {
     if (generation != guideGeneration || !guide.visible) return;
-    NSScreen *screen = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
-    NSRect visible = screen.visibleFrame;
+    // Owner names are localized ("Configuración del Sistema"), so match the pid.
+    NSMutableSet<NSNumber *> *pids = [NSMutableSet set];
+    for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.systempreferences"])
+        [pids addObject:@(app.processIdentifier)];
     NSSize size = guide.frame.size;
     NSRect settings = NSZeroRect;
     CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
     for (NSDictionary *info in (__bridge NSArray *)list) {
-        NSString *owner = info[(__bridge NSString *)kCGWindowOwnerName];
-        if (![owner isEqualToString:@"System Settings"] && ![owner isEqualToString:@"System Preferences"]) continue;
+        if (![pids containsObject:info[(__bridge NSString *)kCGWindowOwnerPID]]) continue;
         if ([info[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
         CGRect bounds;
         if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(__bridge NSString *)kCGWindowBounds], &bounds)) continue;
@@ -85,6 +86,12 @@ static void place_beside_settings(NSUInteger generation, int attempt) {
         break;
     }
     if (list) CFRelease(list);
+    // Clamp to the display that shows Settings, or ACA's own display.
+    NSScreen *screen = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+    for (NSScreen *candidate in NSScreen.screens) {
+        if (!NSIsEmptyRect(settings) && NSPointInRect(NSMakePoint(NSMidX(settings), NSMidY(settings)), candidate.frame)) screen = candidate;
+    }
+    NSRect visible = screen.visibleFrame;
     NSPoint origin;
     if (NSIsEmptyRect(settings)) {
         if (attempt < 12) {

@@ -409,7 +409,6 @@ mod mac {
         crate::hardware::initialize_hid_on_main_thread()?;
         serve_stream(stream, Some(crate::session::CAPTURE_SESSION_LIMIT), || true)
     }
-    /// Only the authenticated XPC admission adapter may supply this descriptor.
     /// Set once this reader process has seen Input Monitoring missing. macOS
     /// keeps answering that for the life of a long-running daemon even after
     /// the person allows it, so such a reader exits after its session and
@@ -418,6 +417,7 @@ mod mac {
     pub fn access_may_be_stale() -> bool {
         STALE_ACCESS.load(std::sync::atomic::Ordering::Acquire)
     }
+    /// Only the authenticated XPC admission adapter may supply this descriptor.
     pub(crate) fn serve_authenticated(
         stream: UnixStream,
         uid: u32,

@@ -857,8 +857,12 @@ fn reopen_app() -> Result<(), String> {
     let bundle = ready_for_air::permissions::app_bundle(&exe)
         .ok_or("Reopen works from ACA.app. Quit and start ACA again.")?;
     std::process::Command::new("/bin/sh")
-        .args(["-c", "sleep 2; exec /usr/bin/open \"$0\""])
+        .args([
+            "-c",
+            "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open \"$0\"",
+        ])
         .arg(bundle)
+        .arg(std::process::id().to_string())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
