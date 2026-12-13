@@ -277,7 +277,7 @@ impl StudioApp {
                 .text_size(px(13.))
                 .child(
                     div()
-                        .w(px(200.))
+                        .w(px(320.))
                         .flex_none()
                         .text_color(rgb(MUTED))
                         .child(label),

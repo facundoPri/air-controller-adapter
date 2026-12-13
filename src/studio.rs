@@ -1400,7 +1400,10 @@ impl Studio {
         }
         let result = crate::permissions::grant(kind);
         self.permission_guide = result.is_ok().then_some(kind);
-        self.diagnostic(&format!("grant {kind:?} {}", self.permission_summary()));
+        self.diagnostic(&format!(
+            "grant {kind:?} result={result:?} {}",
+            self.permission_summary()
+        ));
         result
     }
     pub fn start_listening(&mut self) {

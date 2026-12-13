@@ -28,7 +28,7 @@ The keyboard implementation and automated tests are available, but native text i
 6. In **Connection → Permissions & reader**, choose **Grant…** next to each entry that is not allowed. ACA opens the exact list in System Settings and floats a small window beside it with the app's icon: switch the entry on, or drag the icon into the list if it is missing. Each state updates by itself and the small window closes once that permission is allowed.
    - **ACA · Input Monitoring**: ACA sees every remote button while you edit and identify buttons. If it stays Not allowed after you switched it on, choose **Reopen ACA**; macOS applies it when ACA starts.
    - **ACA Reader · Input Monitoring**: the background reader receives every button so actions and the virtual keyboard run. It is a separate entry, `ACA Reader` inside `ACA.app/Contents/Library/Helpers/`. Choose **Request access** first so macOS lists it.
-   - **ACA · Accessibility**: ACA performs actions, moves the pointer and types.
+   - **ACA · Accessibility**: ACA performs actions, moves the pointer and types. macOS 27 titles this list **Device Control and Data Access**.
    - **ACA · Bluetooth**: only for **Pair a remote**. Automation may also be requested by AppleScript actions.
 7. For a new remote, hold **Back + OK** until the LED flashes. Choose **Connection → Pair a remote** to search directly, even when the MR-01 is absent from Bluetooth Settings. **Search again** retries a failed search inside ACA. These controls preserve mappings and macOS pairings while clearing ACA’s previous device selection. Check actual button activity: a BLE link or authenticated reader alone does not establish working capture.
 

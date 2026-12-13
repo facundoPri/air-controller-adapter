@@ -223,7 +223,8 @@ impl Grant {
     fn list(self) -> &'static str {
         match self {
             Self::AppInput | Self::ReaderInput => "Input Monitoring",
-            Self::AppAccessibility => "Accessibility",
+            // macOS 27 titles this list "Device Control and Data Access".
+            Self::AppAccessibility => "Accessibility (Device Control and Data Access)",
             Self::AppBluetooth => "Bluetooth",
         }
     }
@@ -273,11 +274,17 @@ pub fn grant(kind: Grant) -> Result<String, String> {
     #[cfg(target_os = "macos")]
     match kind {
         // Both calls only prompt the first time and add ACA, switched off, to the list.
-        Grant::AppInput => {
-            if input().allowed() || request_input() {
+        Grant::AppInput => match input() {
+            Access::Granted | Access::Verified => {
                 return Ok("Input Monitoring is already allowed for ACA.".into());
             }
-        }
+            // The first request waits behind macOS's own prompt, so it must
+            // not hold the window; its answer still arrives through polling.
+            Access::Unknown => {
+                std::thread::spawn(request_input);
+            }
+            Access::Denied => {}
+        },
         Grant::AppAccessibility => {
             unsafe extern "C" {
                 fn aca_request_accessibility() -> bool;
@@ -330,6 +337,14 @@ fn show_guide(title: &str, detail: &str, bundle: &std::path::Path) {
             clean(&bundle.to_string_lossy()),
         );
         unsafe { aca_permission_guide_show(t.as_ptr(), d.as_ptr(), p.as_ptr()) }
+        unsafe extern "C" {
+            fn aca_permission_guide_visible() -> bool;
+        }
+        crate::launch_log::write(&format!(
+            "permission helper for {} visible={}",
+            bundle.display(),
+            unsafe { aca_permission_guide_visible() }
+        ));
     }
     #[cfg(not(target_os = "macos"))]
     let _ = (title, detail, bundle);
