@@ -60,14 +60,13 @@ pub fn primary(s: &ConnectionStatus) -> Option<NextStep> {
     }
     let resolve = || Step::Run(ConnectionCommand::ResolveSetup);
     match s.next_action? {
-        SetupAction::StudioInput | SetupAction::CaptureInput => {
-            next("Open Input Monitoring", resolve())
-        }
+        SetupAction::StudioInput => next("Grant Input Monitoring", resolve()),
+        SetupAction::CaptureInput => next("Grant reader access", resolve()),
         SetupAction::RequestReaderInput => next(
             "Request reader access",
             Step::Run(ConnectionCommand::RequestReaderInput),
         ),
-        SetupAction::Accessibility => next("Open Accessibility", resolve()),
+        SetupAction::Accessibility => next("Grant Accessibility", resolve()),
         SetupAction::BluetoothPermission => next("Allow Bluetooth", resolve()),
         SetupAction::BluetoothSettings => next("Open Bluetooth Settings", resolve()),
         SetupAction::DiscoverRemote => {
@@ -305,7 +304,7 @@ mod tests {
 
         s.capture_access = Access::Denied;
         s.next_action = Some(SetupAction::CaptureInput);
-        assert_eq!(primary(&s).unwrap().label, "Open Input Monitoring");
+        assert_eq!(primary(&s).unwrap().label, "Grant reader access");
         assert_eq!(
             primary(&s).unwrap().step,
             Step::Run(ConnectionCommand::ResolveSetup)

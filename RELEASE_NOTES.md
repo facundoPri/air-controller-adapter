@@ -1,3 +1,16 @@
+# Unreleased — Permission setup
+
+Not published yet.
+
+- **Connection → Permissions & reader** lists ACA's Input Monitoring, ACA Reader's Input Monitoring, Accessibility and Bluetooth, each with what it is for. **Grant…** opens the exact Settings list and floats a small window beside it with the app's icon to drag in. States update by themselves and the window closes once allowed.
+- A running reader keeps seeing Input Monitoring as Not allowed after it is switched on. ACA now restarts the reader every few seconds while it says so. The reader exits after such a session and launchd starts a fresh one (`ThrottleInterval` 1). Remove the old service and enable the new one when upgrading.
+- ACA · Input Monitoring offers **Reopen ACA**, because macOS applies that grant when ACA starts.
+- When identifying a button sees only pointer reports, ACA says so instead of a generic timeout.
+- `~/Library/Logs/ACA/ACA.log` records permission changes per process, the first report of each type and which process received it, identification results and each remote button routed to an action.
+- README: Gatekeeper recovery when the first launch stays stuck (`sudo killall syspolicyd` or restart), and the download link now points to preview.5.
+
+---
+
 # v0.1.0-preview.5 — First launch on a clean Mac
 
 ACA now opens and guides setup on a Mac that has never run it. The virtual keyboard and the embedded managed reader remain enabled.
@@ -19,6 +32,8 @@ ACA is signed with Apple Development, not Developer ID, and is not notarized. ma
 3. Enter an administrator's password or use Touch ID. Until you do, macOS keeps ACA suspended before any of its code runs: the Dock icon stays and no window opens. The prompt may be behind System Settings.
 
 ACA cannot show guidance during step 3 because it is not running yet. If you cancel the password prompt, ACA quits without a window; open it again and repeat step 2. Only Developer ID signing with notarization removes these steps.
+
+If the Dock icon keeps bouncing after Open Anyway and the password, the first Gatekeeper check is stuck and every later launch waits for it. Restart the Mac, or run `sudo killall syspolicyd` (macOS restarts it at once), then open ACA again. Removing quarantine with `xattr -dr com.apple.quarantine` does not help while that check is pending ([#10](https://github.com/facundoPri/air-controller-adapter/issues/10)).
 
 If the window still does not open, send `~/Library/Logs/ACA/ACA.log` if it exists, and the output of `spctl -a -vv /Applications/ACA.app`.
 

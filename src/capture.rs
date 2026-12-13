@@ -163,6 +163,18 @@ mod mac {
         pub fn available(&self) -> bool {
             self.greeted && self.wire.is_some()
         }
+        /// Drop this reader connection and allow one new attempt. A reader
+        /// that reported missing Input Monitoring exits after its session, so
+        /// the next connection asks macOS again from a fresh process.
+        pub fn reconnect(&mut self) {
+            self.disconnect();
+        }
+        /// Allow one more connection attempt in this reader generation.
+        pub fn rearm(&mut self) {
+            if self.wire.is_none() {
+                self.attempted = false;
+            }
+        }
         pub fn disconnect(&mut self) {
             self.wire = None;
             self.channel = None;
@@ -398,6 +410,14 @@ mod mac {
         serve_stream(stream, Some(crate::session::CAPTURE_SESSION_LIMIT), || true)
     }
     /// Only the authenticated XPC admission adapter may supply this descriptor.
+    /// Set once this reader process has seen Input Monitoring missing. macOS
+    /// keeps answering that for the life of a long-running daemon even after
+    /// the person allows it, so such a reader exits after its session and
+    /// launchd starts a fresh one on the next connection.
+    static STALE_ACCESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    pub fn access_may_be_stale() -> bool {
+        STALE_ACCESS.load(std::sync::atomic::Ordering::Acquire)
+    }
     pub(crate) fn serve_authenticated(
         stream: UnixStream,
         uid: u32,
@@ -419,11 +439,15 @@ mod mac {
         let api = hidapi::HidApi::new().map_err(|e| e.to_string())?;
         let mut device: Option<hidapi::HidDevice> = None;
         fn access_byte() -> u8 {
-            match crate::permissions::input() {
+            let access = match crate::permissions::input() {
                 crate::permissions::Access::Granted => 0,
                 crate::permissions::Access::Denied => 1,
                 _ => 2,
+            };
+            if access != 0 {
+                STALE_ACCESS.store(true, std::sync::atomic::Ordering::Release);
             }
+            access
         }
         let mut reported_access = access_byte();
         wire.send(HELLO, &[2, reported_access])?;
@@ -911,7 +935,7 @@ mod mac {
 #[cfg(all(target_os = "macos", not(feature = "managed-reader")))]
 pub use mac::serve;
 #[cfg(target_os = "macos")]
-pub use mac::{Broker, CaptureRead};
+pub use mac::{Broker, CaptureRead, access_may_be_stale};
 
 #[cfg(target_os = "macos")]
 pub(crate) use mac::serve_authenticated;

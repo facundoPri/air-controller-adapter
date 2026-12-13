@@ -73,6 +73,7 @@ cat > "$APP/Contents/Library/LaunchDaemons/dev.facundo.ReadyForAirCapture.plist"
 <key>ProgramArguments</key><array><string>ReadyForAirCapture</string><string>--service</string></array>
 <key>MachServices</key><dict><key>dev.facundo.ReadyForAirCapture</key><true/></dict>
 <key>ProcessType</key><string>Interactive</string>
+<key>ThrottleInterval</key><integer>1</integer>
 </dict></plist>
 PLIST
 for bundle in "$READER" "$APP"; do

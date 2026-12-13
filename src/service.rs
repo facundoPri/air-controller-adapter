@@ -181,6 +181,12 @@ mod mac {
             Ok(Err(error)) => eprintln!("ACA reader released: {error}"),
             Err(_) => eprintln!("ACA reader panic; session released"),
         }
+        if crate::capture::access_may_be_stale() {
+            // launchd restarts the reader on ACA's next connection, and only a
+            // new process sees Input Monitoring that was allowed meanwhile.
+            eprintln!("ACA reader exiting so its next start rechecks Input Monitoring");
+            std::process::exit(0);
+        }
     }
 }
 #[cfg(target_os = "macos")]

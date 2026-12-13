@@ -168,3 +168,226 @@ pub fn request_input() -> bool {
     }
     unsafe { IOHIDRequestAccess(1) }
 }
+
+/// One permission ACA can walk someone through, named by the app that needs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Grant {
+    /// ACA reads the remote while you edit buttons.
+    AppInput,
+    /// ACA performs actions and types with the virtual keyboard.
+    AppAccessibility,
+    /// ACA searches for and pairs a new remote.
+    AppBluetooth,
+    /// The embedded ACA Reader reads the remote while actions are on.
+    ReaderInput,
+}
+impl Grant {
+    pub const ALL: [Grant; 4] = [
+        Grant::AppInput,
+        Grant::ReaderInput,
+        Grant::AppAccessibility,
+        Grant::AppBluetooth,
+    ];
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::AppInput => "ACA · Input Monitoring",
+            Self::ReaderInput => "ACA Reader · Input Monitoring",
+            Self::AppAccessibility => "ACA · Accessibility",
+            Self::AppBluetooth => "ACA · Bluetooth",
+        }
+    }
+    /// What breaks without it, in one line.
+    pub fn purpose(self) -> &'static str {
+        match self {
+            Self::AppInput => {
+                "Lets ACA see every remote button while you edit and identify buttons."
+            }
+            Self::ReaderInput => {
+                "Lets the background reader receive every button so your actions and the keyboard run."
+            }
+            Self::AppAccessibility => {
+                "Lets ACA perform actions, move the pointer and type with the virtual keyboard."
+            }
+            Self::AppBluetooth => {
+                "Only for Pair a remote. An already connected remote works without it."
+            }
+        }
+    }
+    fn pane(self) -> &'static str {
+        match self {
+            Self::AppInput | Self::ReaderInput => "input",
+            Self::AppAccessibility => "accessibility",
+            Self::AppBluetooth => "bluetooth",
+        }
+    }
+    fn list(self) -> &'static str {
+        match self {
+            Self::AppInput | Self::ReaderInput => "Input Monitoring",
+            Self::AppAccessibility => "Accessibility",
+            Self::AppBluetooth => "Bluetooth",
+        }
+    }
+    fn subject(self) -> &'static str {
+        if self == Self::ReaderInput {
+            "ACA Reader"
+        } else {
+            "ACA"
+        }
+    }
+    /// The bundle that belongs in this list, when ACA runs from its app.
+    pub fn bundle(self) -> Option<std::path::PathBuf> {
+        let app = app_bundle(&std::env::current_exe().ok()?)?;
+        Some(if self == Self::ReaderInput {
+            app.join("Contents/Library/Helpers/ACA Reader.app")
+        } else {
+            app
+        })
+    }
+    /// Whether this permission is allowed in `snapshot` plus the reader's report.
+    pub fn met(self, snapshot: Snapshot, reader: Access) -> Option<bool> {
+        let tri = |a: Access| match a {
+            Access::Unknown => None,
+            Access::Denied => Some(false),
+            Access::Granted | Access::Verified => Some(true),
+        };
+        match self {
+            Self::AppInput => tri(snapshot.input),
+            Self::ReaderInput => tri(reader),
+            Self::AppAccessibility => Some(snapshot.accessibility),
+            Self::AppBluetooth => tri(snapshot.bluetooth),
+        }
+    }
+}
+
+/// The `.app` bundle that contains `exe` (`ACA.app/Contents/MacOS/<exe>`), if any.
+pub fn app_bundle(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let bundle = exe.ancestors().nth(3)?;
+    let inside =
+        exe.parent()?.file_name()? == "MacOS" && exe.parent()?.parent()?.file_name()? == "Contents";
+    (inside && bundle.extension()? == "app").then(|| bundle.to_path_buf())
+}
+
+/// Explicit "Grant" for one permission: let macOS add the entry where it can,
+/// open the exact Settings list and float the app's icon beside it.
+pub fn grant(kind: Grant) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    match kind {
+        // Both calls only prompt the first time and add ACA, switched off, to the list.
+        Grant::AppInput => {
+            if input().allowed() || request_input() {
+                return Ok("Input Monitoring is already allowed for ACA.".into());
+            }
+        }
+        Grant::AppAccessibility => {
+            unsafe extern "C" {
+                fn aca_request_accessibility() -> bool;
+            }
+            if unsafe { aca_request_accessibility() } {
+                return Ok("Accessibility is already allowed for ACA.".into());
+            }
+        }
+        Grant::AppBluetooth | Grant::ReaderInput => {}
+    }
+    open_settings(kind.pane())?;
+    let detail = format!(
+        "In {}, switch on {}. {}",
+        kind.list(),
+        kind.subject(),
+        kind.purpose()
+    );
+    match kind.bundle() {
+        Some(bundle) => {
+            show_guide(kind.title(), &detail, &bundle);
+            Ok(format!(
+                "Settings opened on {}. Switch on {}, or drag its icon from the small ACA window into the list. This status updates by itself.",
+                kind.list(),
+                kind.subject()
+            ))
+        }
+        None => Ok(format!(
+            "Settings opened on {}. Switch on {}; if it is missing, choose + and add it. This status updates by itself.",
+            kind.list(),
+            kind.subject()
+        )),
+    }
+}
+
+fn show_guide(title: &str, detail: &str, bundle: &std::path::Path) {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{CString, c_char};
+        unsafe extern "C" {
+            fn aca_permission_guide_show(
+                title: *const c_char,
+                detail: *const c_char,
+                path: *const c_char,
+            );
+        }
+        let clean = |s: &str| CString::new(s.replace('\0', "")).unwrap_or_default();
+        let (t, d, p) = (
+            clean(title),
+            clean(detail),
+            clean(&bundle.to_string_lossy()),
+        );
+        unsafe { aca_permission_guide_show(t.as_ptr(), d.as_ptr(), p.as_ptr()) }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (title, detail, bundle);
+}
+
+/// Hide the floating helper, for example once its permission is allowed.
+pub fn close_guide() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn aca_permission_guide_close();
+        }
+        unsafe { aca_permission_guide_close() }
+    }
+}
+
+#[cfg(test)]
+mod grant_tests {
+    use super::*;
+    use std::path::Path;
+    #[test]
+    fn finds_the_enclosing_app_only_for_bundled_executables() {
+        assert_eq!(
+            app_bundle(Path::new(
+                "/Applications/ACA.app/Contents/MacOS/ReadyForAirStudio"
+            )),
+            Some("/Applications/ACA.app".into())
+        );
+        assert_eq!(
+            app_bundle(Path::new("/repo/target/debug/ready-for-air")),
+            None
+        );
+        assert_eq!(
+            app_bundle(Path::new("/x/Tool.app/Contents/Helpers/tool")),
+            None
+        );
+    }
+    #[test]
+    fn each_permission_reads_its_own_process() {
+        let snapshot = Snapshot {
+            input: Access::Granted,
+            accessibility: false,
+            bluetooth: Access::Unknown,
+        };
+        // ACA's own grant never stands in for the reader's, and vice versa.
+        assert_eq!(Grant::AppInput.met(snapshot, Access::Denied), Some(true));
+        assert_eq!(
+            Grant::ReaderInput.met(snapshot, Access::Denied),
+            Some(false)
+        );
+        assert_eq!(
+            Grant::ReaderInput.met(snapshot, Access::Verified),
+            Some(true)
+        );
+        assert_eq!(
+            Grant::AppAccessibility.met(snapshot, Access::Granted),
+            Some(false)
+        );
+        assert_eq!(Grant::AppBluetooth.met(snapshot, Access::Granted), None);
+    }
+}
