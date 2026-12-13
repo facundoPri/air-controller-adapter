@@ -1,3 +1,24 @@
+# Unreleased — First launch on a clean Mac
+
+## Changes
+
+- The first **Pair a remote** on a Mac shows macOS's Bluetooth prompt. ACA now waits for the answer instead of failing after 5–10 seconds with "Bluetooth timed out. Check the adapter", and Connection says it is waiting for the prompt.
+- If Bluetooth is denied, Connection says so and its button opens System Settings → Privacy & Security → Bluetooth instead of offering another search.
+- A HID start-up failure no longer quits ACA before its window opens. The window opens and Connection explains the problem.
+- ACA writes a short launch record to `~/Library/Logs/ACA/ACA.log`: launch, window opened, early exits and panics.
+
+## First launch of an Apple Development build
+
+preview.4 opened on a clean macOS 27.2.1 VM with no ACA data, permissions or service. Before that, Gatekeeper blocked it, because it is signed with Apple Development and not notarized:
+
+1. Opening ACA shows "ACA Not Opened". Choose **Done**.
+2. In **System Settings → Privacy & Security**, choose **Open Anyway** next to "ACA was blocked", then **Open Anyway** again in the next dialog.
+3. macOS asks for an administrator password or Touch ID. Until you answer, macOS keeps ACA suspended before any of its code runs. The Dock icon stays and no window opens.
+
+ACA cannot show guidance during step 3 because it is not running yet. Only Developer ID signing with notarization removes these steps. The release workflow now prints them in the notes of Apple Development builds.
+
+---
+
 # v0.1.0-preview.4 — Direct Bluetooth pairing and retry
 
 Adds **Connection → Pair a remote** and **Search again** in ACA, including when an unpaired MR-01 is absent from macOS Bluetooth Settings. The virtual keyboard from preview.3 remains enabled.

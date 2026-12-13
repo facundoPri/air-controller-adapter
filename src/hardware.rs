@@ -587,9 +587,23 @@ async fn bounded<T>(
     duration: Duration,
     future: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
-    tokio::time::timeout(duration, future).await.map_err(|_| {
-        "Bluetooth timed out. Check the adapter and try searching again.".to_string()
-    })?
+    tokio::time::timeout(duration, future)
+        .await
+        .map_err(|_| BLUETOOTH_TIMEOUT.to_string())?
+}
+
+const BLUETOOTH_TIMEOUT: &str = "Bluetooth timed out. Check the adapter and try searching again.";
+const BLUETOOTH_DENIED: &str = "ACA is not allowed to use Bluetooth. Turn on ACA in System Settings → Privacy & Security → Bluetooth, then choose Pair a remote.";
+
+/// Name the permission problem instead of blaming the adapter for it.
+fn bluetooth_setup_error(error: String, access: crate::permissions::Access) -> String {
+    use crate::permissions::Access;
+    match access {
+        _ if error == "Discovery canceled" => error,
+        Access::Denied => BLUETOOTH_DENIED.into(),
+        Access::Unknown if error == BLUETOOTH_TIMEOUT => "macOS's Bluetooth permission prompt was not answered. Choose Search again, then click Allow when macOS asks.".into(),
+        _ => error,
+    }
 }
 
 /// A discovery owns its cancellation and worker. Cancellation also attempts to
@@ -690,12 +704,23 @@ async fn discovery_session(
     selected: Option<String>,
     stop: &AtomicBool,
 ) -> Result<(), String> {
-    let started = Instant::now();
-    let manager = cancellable(stop, Duration::from_secs(10), async {
+    // On a Mac where ACA never used Bluetooth, the first search shows macOS's
+    // permission prompt and CoreBluetooth reports no state until it is
+    // answered. Wait for the person instead of timing out under the prompt.
+    let prompt = crate::permissions::optional("bluetooth") == crate::permissions::Access::Unknown;
+    if prompt {
+        log(
+            tx,
+            "macOS is asking whether ACA may use Bluetooth. Choose Allow to continue the search.",
+        );
+    }
+    let setup = |normal: u64| Duration::from_secs(if prompt { 120 } else { normal });
+    let manager = cancellable(stop, setup(10), async {
         Manager::new().await.map_err(|e| e.to_string())
     })
-    .await?;
-    let adapter = cancellable(stop, Duration::from_secs(10), async {
+    .await
+    .map_err(|error| bluetooth_setup_error(error, crate::permissions::optional("bluetooth")))?;
+    let adapter = cancellable(stop, setup(10), async {
         manager
             .adapters()
             .await
@@ -704,11 +729,17 @@ async fn discovery_session(
             .next()
             .ok_or("No Bluetooth adapter".into())
     })
-    .await?;
-    let state = cancellable(stop, Duration::from_secs(5), async {
+    .await
+    .map_err(|error| bluetooth_setup_error(error, crate::permissions::optional("bluetooth")))?;
+    let state = cancellable(stop, setup(5), async {
         adapter.adapter_state().await.map_err(|e| e.to_string())
     })
-    .await?;
+    .await
+    .map_err(|error| bluetooth_setup_error(error, crate::permissions::optional("bluetooth")))?;
+    if crate::permissions::optional("bluetooth") == crate::permissions::Access::Denied {
+        return Err(BLUETOOTH_DENIED.into());
+    }
+    let started = Instant::now();
     tx.try_send(Event::BluetoothState(format!("{state:?}")))?;
     if state == btleplug::api::CentralState::PoweredOff {
         return Err("Bluetooth is off. Turn it on in System Settings → Bluetooth.".into());
@@ -798,6 +829,25 @@ async fn discovery_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bluetooth_setup_errors_name_the_permission() {
+        use crate::permissions::Access;
+        let timeout = || BLUETOOTH_TIMEOUT.to_string();
+        assert_eq!(
+            bluetooth_setup_error(timeout(), Access::Denied),
+            BLUETOOTH_DENIED
+        );
+        assert!(bluetooth_setup_error(timeout(), Access::Unknown).contains("click Allow"));
+        assert_eq!(
+            bluetooth_setup_error(timeout(), Access::Granted),
+            BLUETOOTH_TIMEOUT
+        );
+        let canceled = "Discovery canceled".to_string();
+        assert_eq!(
+            bluetooth_setup_error(canceled.clone(), Access::Denied),
+            canceled
+        );
+    }
     #[cfg(target_os = "macos")]
     #[test]
     fn idle_worker_requests_permission_only_for_live_explicit_intent() {

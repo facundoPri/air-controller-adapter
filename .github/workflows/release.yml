@@ -17,6 +17,12 @@
 # - "Apple Development" (free Personal Team): cannot be notarized, so leave the
 #   NOTARY_* secrets unset. Gatekeeper asks for Open Anyway on first launch and
 #   the certificate expires yearly; renew it and update the secrets.
+#   On a Mac that has never opened this build, macOS 15+ blocks the first
+#   launch ("Not Opened"), and after Open Anyway it starts ACA suspended until
+#   an administrator password or Touch ID is given. Until then the Dock icon
+#   bounces and no window appears; no ACA code runs, so the app cannot explain
+#   it. The notes below spell this out. Only Developer ID + notarization
+#   removes the prompt.
 # - "Developer ID Application" (paid program): add NOTARY_* to notarize.
 name: Release
 
@@ -124,7 +130,15 @@ jobs:
           if [ "$HAS_SIGNING" = true ] && [ "$HAS_NOTARY" = true ]; then
             signing="Signed with Developer ID and notarized by Apple."
           elif [ "$HAS_SIGNING" = true ]; then
-            signing="Signed, but **not notarized**: Gatekeeper will ask for Open Anyway."
+            signing=$(cat <<'NOTE'
+          Signed with Apple Development, **not notarized**. macOS blocks the first launch on every Mac that has not opened this build:
+          1. Open ACA once and choose **Done** in "ACA Not Opened".
+          2. In **System Settings → Privacy & Security**, choose **Open Anyway** next to "ACA was blocked", then **Open Anyway** again.
+          3. Enter your Mac password or use Touch ID. Until you do, ACA's Dock icon keeps bouncing and no window opens; the prompt may be behind System Settings.
+
+          If the window still does not open, send `~/Library/Logs/ACA/ACA.log` and the output of `spctl -a -vv /Applications/ACA.app`.
+          NOTE
+          )
           else
             signing="**Ad-hoc signed, not notarized.** Gatekeeper will block the first launch (System Settings → Privacy & Security → Open Anyway). The background reader cannot be enabled in this build, so it is only useful to preview the interface and edit mappings offline."
           fi

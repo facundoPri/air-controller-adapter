@@ -117,8 +117,11 @@ pub struct StudioApp {
 }
 
 impl StudioApp {
-    pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
-        let studio = Studio::new(root);
+    pub fn new(root: PathBuf, startup_issue: Option<String>, cx: &mut Context<Self>) -> Self {
+        let mut studio = Studio::new(root);
+        if let Some(issue) = startup_issue {
+            studio.report_startup_issue(issue);
+        }
         cx.spawn(async move |view, cx| {
             loop {
                 cx.background_executor()
