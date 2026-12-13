@@ -134,9 +134,9 @@ jobs:
           Signed with Apple Development, **not notarized**. macOS blocks the first launch on every Mac that has not opened this build:
           1. Open ACA once and choose **Done** in "ACA Not Opened".
           2. In **System Settings → Privacy & Security**, choose **Open Anyway** next to "ACA was blocked", then **Open Anyway** again.
-          3. Enter your Mac password or use Touch ID. Until you do, ACA's Dock icon keeps bouncing and no window opens; the prompt may be behind System Settings.
+          3. Enter an administrator's password or use Touch ID. Until you do, ACA's Dock icon keeps bouncing and no window opens; the prompt may be behind System Settings.
 
-          If the window still does not open, send `~/Library/Logs/ACA/ACA.log` and the output of `spctl -a -vv /Applications/ACA.app`.
+          If the window still does not open, send `~/Library/Logs/ACA/ACA.log` if it exists and the output of `spctl -a -vv /Applications/ACA.app`.
           NOTE
           )
           else

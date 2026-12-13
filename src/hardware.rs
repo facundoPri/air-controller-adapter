@@ -595,6 +595,38 @@ async fn bounded<T>(
 const BLUETOOTH_TIMEOUT: &str = "Bluetooth timed out. Check the adapter and try searching again.";
 const BLUETOOTH_DENIED: &str = "ACA is not allowed to use Bluetooth. Turn on ACA in System Settings → Privacy & Security → Bluetooth, then choose Pair a remote.";
 
+/// One CoreBluetooth setup step. While macOS's first prompt is open the step
+/// may wait up to two minutes, and a Don't Allow ends it at once.
+async fn bluetooth_setup<T>(
+    stop: &AtomicBool,
+    prompt: bool,
+    normal_secs: u64,
+    step: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    use crate::permissions::{Access, optional};
+    use std::{future::Future, task::Poll};
+    let duration = Duration::from_secs(if prompt { 120 } else { normal_secs });
+    let mut step = std::pin::pin!(step);
+    let mut denied = std::pin::pin!(async {
+        loop {
+            if prompt && optional("bluetooth") == Access::Denied {
+                return Err::<T, String>(BLUETOOTH_DENIED.into());
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    });
+    cancellable(
+        stop,
+        duration,
+        std::future::poll_fn(|cx| match step.as_mut().poll(cx) {
+            Poll::Ready(value) => Poll::Ready(value),
+            Poll::Pending => denied.as_mut().poll(cx),
+        }),
+    )
+    .await
+    .map_err(|error| bluetooth_setup_error(error, optional("bluetooth")))
+}
+
 /// Name the permission problem instead of blaming the adapter for it.
 fn bluetooth_setup_error(error: String, access: crate::permissions::Access) -> String {
     use crate::permissions::Access;
@@ -714,13 +746,11 @@ async fn discovery_session(
             "macOS is asking whether ACA may use Bluetooth. Choose Allow to continue the search.",
         );
     }
-    let setup = |normal: u64| Duration::from_secs(if prompt { 120 } else { normal });
-    let manager = cancellable(stop, setup(10), async {
+    let manager = bluetooth_setup(stop, prompt, 10, async {
         Manager::new().await.map_err(|e| e.to_string())
     })
-    .await
-    .map_err(|error| bluetooth_setup_error(error, crate::permissions::optional("bluetooth")))?;
-    let adapter = cancellable(stop, setup(10), async {
+    .await?;
+    let adapter = bluetooth_setup(stop, prompt, 10, async {
         manager
             .adapters()
             .await
@@ -729,13 +759,11 @@ async fn discovery_session(
             .next()
             .ok_or("No Bluetooth adapter".into())
     })
-    .await
-    .map_err(|error| bluetooth_setup_error(error, crate::permissions::optional("bluetooth")))?;
-    let state = cancellable(stop, setup(5), async {
+    .await?;
+    let state = bluetooth_setup(stop, prompt, 5, async {
         adapter.adapter_state().await.map_err(|e| e.to_string())
     })
-    .await
-    .map_err(|error| bluetooth_setup_error(error, crate::permissions::optional("bluetooth")))?;
+    .await?;
     if crate::permissions::optional("bluetooth") == crate::permissions::Access::Denied {
         return Err(BLUETOOTH_DENIED.into());
     }
