@@ -698,6 +698,8 @@ pub struct Studio {
     stop_failure: Option<String>,
     discovery_error: Option<String>,
     startup_error: Option<String>,
+    /// A launch problem that leaves pairing usable, so it ranks below search state.
+    startup_notice: Option<String>,
     pending_connect: bool,
     pending_discovery: bool,
     discover_requested: bool,
@@ -823,6 +825,7 @@ impl Studio {
             stop_failure: None,
             discovery_error: None,
             startup_error: None,
+            startup_notice: None,
             pending_connect: false,
             pending_discovery: false,
             discover_requested: false,
@@ -869,6 +872,11 @@ impl Studio {
             s.start_listening();
         }
         s
+    }
+    /// A launch problem found before the window existed, shown in Connection.
+    pub fn report_startup_issue(&mut self, issue: String) {
+        self.log("engine", issue.clone());
+        self.startup_notice.get_or_insert(issue);
     }
     pub fn config_path(&self) -> PathBuf {
         self.root.join("config.json")
@@ -1598,11 +1606,13 @@ impl Studio {
         } else if let Some(error) = &self.startup_error {
             (Readiness::Failed, error.clone(), None)
         } else if let Some(error) = &self.discovery_error {
-            (
-                Readiness::Failed,
-                error.clone(),
-                Some(SetupAction::DiscoverRemote),
-            )
+            // A denied permission is fixed in Settings, not by searching again.
+            let next = if self.permission_snapshot.bluetooth == crate::permissions::Access::Denied {
+                SetupAction::BluetoothPermission
+            } else {
+                SetupAction::DiscoverRemote
+            };
+            (Readiness::Failed, error.clone(), Some(next))
         } else if self.config_error {
             (
                 Readiness::NeedsSetup,
@@ -1610,10 +1620,19 @@ impl Studio {
                 Some(SetupAction::RepairConfiguration),
             )
         } else if self.connecting {
+            let reason = if self.discovery.is_some()
+                && self.permission_snapshot.bluetooth == crate::permissions::Access::Unknown
+            {
+                "Waiting for Bluetooth permission. Choose Allow in the macOS prompt."
+            } else {
+                "Searching for or connecting to the remote…"
+            };
+            (Readiness::Connecting, reason.into(), None)
+        } else if let Some(notice) = &self.startup_notice {
             (
-                Readiness::Connecting,
-                "Searching for or connecting to the remote…".into(),
-                None,
+                Readiness::NeedsSetup,
+                notice.clone(),
+                Some(SetupAction::DiscoverRemote),
             )
         } else if !self.candidates.is_empty()
             || self.device_choice.read().unwrap().require_confirmation
@@ -2470,6 +2489,44 @@ mod tests {
             s.connection_status().next_action,
             Some(SetupAction::DiscoverRemote)
         );
+    }
+
+    #[test]
+    fn startup_notice_does_not_hide_pairing_state() {
+        let mut s = Studio::new_inner(
+            std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()),
+            false,
+        );
+        s.report_startup_issue("macOS did not start HID input".into());
+        assert!(s.connection_status().reason.contains("HID"));
+        s.tx.send(Event::BleFailed("No advertising MR-01 found.".into()))
+            .unwrap();
+        s.tx.send(Event::BleDone).unwrap();
+        s.poll_with_trust(true);
+        let status = s.connection_status();
+        assert!(status.reason.contains("MR-01"));
+        assert_eq!(status.next_action, Some(SetupAction::DiscoverRemote));
+    }
+
+    #[test]
+    fn denied_bluetooth_failure_points_to_privacy_settings() {
+        let mut s = Studio::new_inner(
+            std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()),
+            false,
+        );
+        s.tx.send(Event::BleFailed(
+            "ACA is not allowed to use Bluetooth.".into(),
+        ))
+        .unwrap();
+        s.tx.send(Event::BleDone).unwrap();
+        s.poll_with_access(crate::permissions::Snapshot {
+            input: crate::permissions::Access::Granted,
+            accessibility: true,
+            bluetooth: crate::permissions::Access::Denied,
+        });
+        let status = s.connection_status();
+        assert_eq!(status.state, Readiness::Failed);
+        assert_eq!(status.next_action, Some(SetupAction::BluetoothPermission));
     }
 
     #[test]

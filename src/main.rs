@@ -66,15 +66,19 @@ fn main() {
             }
         }
     }
+    use ready_for_air::launch_log;
+    launch_log::start();
     match ready_for_air::native_keyboard::qa_data_root() {
         Ok(Some(isolated)) => root = isolated,
         Ok(None) => {}
         Err(error) => {
+            launch_log::write(&format!("exit: {error}"));
             eprintln!("{error}");
             std::process::exit(2);
         }
     }
     if cfg!(feature = "service-probe") {
+        launch_log::write("exit: service-probe build cannot open the interface");
         eprintln!(
             "This native diagnostic build cannot run the ACA interface. Use a normal managed-reader package."
         );
@@ -86,16 +90,23 @@ fn main() {
             fn geteuid() -> u32;
         }
         if unsafe { geteuid() } == 0 {
+            launch_log::write("exit: running as root");
             eprintln!(
                 "ACA must run as your ordinary user. Only its internal reader may run as root."
             );
             std::process::exit(2);
         }
     }
+    // A HID problem must not keep the window from opening: Bluetooth pairing,
+    // mappings and setup guidance still work, and the window explains it.
+    let mut startup_issue = None;
     #[cfg(target_os = "macos")]
     if let Err(error) = ready_for_air::hardware::initialize_hid_on_main_thread() {
+        launch_log::write(&format!("HID initialization failed: {error}"));
         eprintln!("HID initialization failed: {error}");
-        std::process::exit(1);
+        startup_issue = Some(format!(
+            "macOS did not start HID input for ACA ({error}). Pairing and mappings still work. Quit and reopen ACA; if this stays, restart the Mac and send ~/Library/Logs/ACA/ACA.log."
+        ));
     }
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -139,10 +150,11 @@ fn main() {
                         cx.quit();
                         true
                     });
-                    cx.new(|cx| ui::StudioApp::new(root, cx))
+                    cx.new(|cx| ui::StudioApp::new(root, startup_issue, cx))
                 },
             )
             .expect("Open Studio window");
+            launch_log::write("window opened");
             cx.activate(true);
         });
 }

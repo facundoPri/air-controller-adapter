@@ -29,6 +29,8 @@ mod configuration;
 
 pub mod lifecycle;
 
+pub mod launch_log;
+
 pub mod native_keyboard;
 
 #[cfg(feature = "virtual-keyboard")]
