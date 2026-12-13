@@ -1,21 +1,46 @@
-# Unreleased — First launch on a clean Mac
+# v0.1.0-preview.5 — First launch on a clean Mac
+
+ACA now opens and guides setup on a Mac that has never run it. The virtual keyboard and the embedded managed reader remain enabled.
 
 ## Changes
 
-- The first **Pair a remote** on a Mac shows macOS's Bluetooth prompt. ACA now waits for the answer instead of failing after 5–10 seconds with "Bluetooth timed out. Check the adapter", and Connection says it is waiting for the prompt.
-- If Bluetooth is denied, Connection says so and its button opens System Settings → Privacy & Security → Bluetooth instead of offering another search.
+- The first **Pair a remote** on a Mac shows macOS's Bluetooth prompt. ACA now waits for your answer. It no longer fails after 5–10 seconds with "Bluetooth timed out. Check the adapter". Connection says it is waiting for the prompt.
+- If you deny Bluetooth, Connection says so. Its **Allow Bluetooth** button opens System Settings → Privacy & Security → Bluetooth instead of offering another search.
 - A HID start-up failure no longer quits ACA before its window opens. The window opens and Connection explains the problem.
 - ACA writes a short launch record to `~/Library/Logs/ACA/ACA.log`: launch, window opened, early exits and panics.
+- The repository now has CI and a tag-triggered release workflow. Its notes for Apple Development builds list the Gatekeeper steps below.
 
-## First launch of an Apple Development build
+## First launch (Gatekeeper)
 
-preview.4 opened on a clean macOS 27.2.1 VM with no ACA data, permissions or service. Before that, Gatekeeper blocked it, because it is signed with Apple Development and not notarized:
+ACA is signed with Apple Development, not Developer ID, and is not notarized. macOS blocks the first launch on every Mac that has not opened this build:
 
-1. Opening ACA shows "ACA Not Opened". Choose **Done**.
-2. In **System Settings → Privacy & Security**, choose **Open Anyway** next to "ACA was blocked", then **Open Anyway** again in the next dialog.
-3. macOS asks for an administrator password or Touch ID. Until you answer, macOS keeps ACA suspended before any of its code runs. The Dock icon stays and no window opens.
+1. Open ACA. macOS shows "ACA Not Opened". Choose **Done**.
+2. In **System Settings → Privacy & Security**, choose **Open Anyway** next to "ACA was blocked". Then choose **Open Anyway** again in the next dialog.
+3. Enter an administrator's password or use Touch ID. Until you do, macOS keeps ACA suspended before any of its code runs: the Dock icon stays and no window opens. The prompt may be behind System Settings.
 
-ACA cannot show guidance during step 3 because it is not running yet. Only Developer ID signing with notarization removes these steps. The release workflow now prints them in the notes of Apple Development builds.
+ACA cannot show guidance during step 3 because it is not running yet. If you cancel the password prompt, ACA quits without a window; open it again and repeat step 2. Only Developer ID signing with notarization removes these steps.
+
+If the window still does not open, send `~/Library/Logs/ACA/ACA.log` if it exists, and the output of `spctl -a -vv /Applications/ACA.app`.
+
+This explains the preview.4 report of an app that "keeps loading" on another Mac. On a clean macOS 27.2.1 virtual machine, preview.4 opened normally once the administrator prompt was approved.
+
+## Download and update
+
+Download `ACA-v0.1.0-preview.5-macos-arm64.zip` for Apple Silicon. The archive includes ACA.app with its embedded reader. `SHA256SUMS.txt` and `VALIDATION.json` identify and describe the artifact.
+
+Back up `~/Library/Application Support/ReadyForAirLab/`. In an existing installation, disconnect, wait for cleanup, remove the background service in Connection → Diagnostics, wait for success, and quit before replacing the whole app. Enable the new app's service afterward. Do not mix app and reader builds. Configuration remains v3.
+
+## Validation and remaining limits
+
+- Verified in a clean macOS 27.2.1 virtual machine with no ACA data, permissions or service:
+  - The window opens.
+  - With the Bluetooth prompt left open, ACA waits instead of timing out.
+  - **Allow** leads to a real scan and **Search again**.
+  - **Don't Allow** shows the denial and opens the Bluetooth privacy pane.
+- **Physical pairing with an MR-01 is still unverified.** The virtual machine has no physical Bluetooth.
+- The HID start-up failure path is covered by unit tests only.
+- macOS versions earlier than 27 were not tested.
+- The preview.4 limits on native keyboard insertion and on the routing, display and lifecycle matrix remain.
 
 ---
 
