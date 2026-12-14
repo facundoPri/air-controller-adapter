@@ -79,6 +79,9 @@ pub struct StudioApp {
     /// The open keyboard owns the physical arrows, Return and Esc.
     #[cfg(feature = "virtual-keyboard")]
     keyboard_keys: bool,
+    /// Taking the keys failed for this opening; not retried every tick.
+    #[cfg(feature = "virtual-keyboard")]
+    keyboard_keys_failed: bool,
     /// ACA was in front when the keyboard was asked to open; the previous
     /// app is being brought back first.
     #[cfg(feature = "virtual-keyboard")]
@@ -157,6 +160,8 @@ impl StudioApp {
             keyboard_saved_position: None,
             #[cfg(feature = "virtual-keyboard")]
             keyboard_keys: false,
+            #[cfg(feature = "virtual-keyboard")]
+            keyboard_keys_failed: false,
             #[cfg(feature = "virtual-keyboard")]
             keyboard_switching: false,
             #[cfg(feature = "virtual-keyboard")]

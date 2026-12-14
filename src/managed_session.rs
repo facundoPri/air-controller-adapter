@@ -183,7 +183,10 @@ fn signature_valid(app: &Path) -> Result<bool, String> {
         .map_err(|e| e.to_string())?
         .status
         .success();
-    *CHECKED.lock().unwrap() = Some((app.to_path_buf(), valid));
+    // Only a pass is remembered; a failure is checked again next time.
+    if valid {
+        *CHECKED.lock().unwrap() = Some((app.to_path_buf(), valid));
+    }
     Ok(valid)
 }
 /// Verify the running app's signature on a background thread at launch.

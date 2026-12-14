@@ -168,7 +168,17 @@ pub(crate) fn load(path: &Path, bytes: &[u8]) -> Result<(Config, Option<String>)
             let count = replace_on_screen_keyboards(&mut config);
             if count > 0 {
                 config.validate()?;
-                let backup = path.with_file_name("config.on-screen-keyboard.backup.json");
+                // A later conversion (e.g. after a downgrade) keeps every
+                // earlier original instead of refusing to load.
+                let backup = (0..)
+                    .map(|n| {
+                        path.with_file_name(match n {
+                            0 => "config.on-screen-keyboard.backup.json".to_string(),
+                            n => format!("config.on-screen-keyboard.backup.{n}.json"),
+                        })
+                    })
+                    .find(|b| std::fs::read(b).map_or(true, |old| old == bytes))
+                    .unwrap();
                 backup_exact(&backup, bytes)?;
                 atomic_json_checked(path, &config, Some(bytes))?;
                 return Ok((

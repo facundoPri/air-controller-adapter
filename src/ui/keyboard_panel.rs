@@ -451,6 +451,7 @@ impl StudioApp {
         self.release_keys();
     }
     fn release_keys(&mut self) {
+        self.keyboard_keys_failed = false;
         if std::mem::take(&mut self.keyboard_keys) {
             native_keyboard::capture_keys(false);
         }
@@ -467,9 +468,11 @@ impl StudioApp {
             self.release_keys();
             return;
         }
-        if !self.keyboard_keys {
+        if !self.keyboard_keys && !self.keyboard_keys_failed {
             self.keyboard_keys = native_keyboard::capture_keys(true);
             if !self.keyboard_keys {
+                // Tried once per opening; the panel still works by mouse.
+                self.keyboard_keys_failed = true;
                 ready_for_air::launch_log::write("keyboard arrow capture unavailable");
             }
         }

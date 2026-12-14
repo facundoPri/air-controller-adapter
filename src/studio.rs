@@ -18,6 +18,8 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+/// Marks that setup already opened Input Monitoring, across a Reopen ACA.
+const SETUP_ASKED: &str = "setup-input-asked";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -774,6 +776,7 @@ impl Studio {
         Self::new_inner(root, true)
     }
     fn new_inner(root: PathBuf, start_io: bool) -> Self {
+        let asked_input = root.join(SETUP_ASKED).exists();
         let (tx, rx) = mpsc::sync_channel(4096);
         let (work_tx, work_req) = mpsc::sync_channel::<QueuedAction>(16);
         let (done_tx, work_rx) = mpsc::channel();
@@ -890,7 +893,7 @@ impl Studio {
             learn_reports: [0; 4],
             seen_reports: Default::default(),
             permission_guide: vec![],
-            setup_asked_input: false,
+            setup_asked_input: asked_input,
             setup_just_finished: false,
             setup_was_open: false,
             reader_input_known: Default::default(),
@@ -1723,9 +1726,12 @@ impl Studio {
             asked_input: self.setup_asked_input,
         }
     }
-    /// The current setup step, or `None` once ACA is set up.
+    /// The current setup step, or `None` once ACA is set up. While ACA is
+    /// only checking at launch (no button to offer yet), nothing is shown,
+    /// so a Mac that is already set up never flashes setup or "Done".
     pub fn setup_guide(&self) -> Option<crate::setup::Guide> {
         crate::setup::guide(&self.setup_facts())
+            .filter(|g| g.action.is_some() || self.setup_was_open)
     }
     fn service_checked(&self) -> bool {
         #[cfg(feature = "managed-reader")]
@@ -1773,6 +1779,8 @@ impl Studio {
             }
             Action::OpenInputMonitoring => {
                 self.setup_asked_input = true;
+                // Survives Reopen ACA, so the step waits instead of asking again.
+                let _ = std::fs::write(self.root.join(SETUP_ASKED), b"");
                 let mut kinds = vec![];
                 if !self.permission_snapshot.input.allowed() {
                     kinds.push(Grant::AppInput);
@@ -1816,12 +1824,16 @@ impl Studio {
         if self.capture_service {
             self.reader_input_known = self.capture_access;
         }
-        let guide = self.setup_guide();
+        let guide = crate::setup::guide(&self.setup_facts());
         if self.setup_was_open && guide.is_none() {
             self.setup_just_finished = true;
+            self.setup_asked_input = false;
+            let _ = std::fs::remove_file(self.root.join(SETUP_ASKED));
             self.diagnostic(&format!("setup finished {}", self.permission_summary()));
         }
-        self.setup_was_open = guide.is_some();
+        self.setup_was_open = guide
+            .as_ref()
+            .is_some_and(|g| self.setup_was_open || g.action.is_some());
         if !cfg!(feature = "managed-reader") || !self.io_enabled {
             return;
         }
@@ -3002,6 +3014,28 @@ mod tests {
         s.permission_snapshot.accessibility = false;
         assert_eq!(s.connection_status().state, Readiness::Connecting);
         assert!(s.connection_status().next_action.is_none());
+    }
+
+    #[cfg(feature = "managed-reader")]
+    #[test]
+    fn a_set_up_mac_never_flashes_setup_or_done_at_launch() {
+        use crate::permissions::Access;
+        let mut s = Studio::new_inner(
+            std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()),
+            false,
+        );
+        s.permission_snapshot.input = Access::Granted;
+        s.permission_snapshot.accessibility = true;
+        // Service not checked yet, reader not answered yet.
+        s.tend_setup();
+        assert!(s.setup_guide().is_none());
+        s.launcher.status = crate::service::Status::Enabled;
+        s.tend_setup();
+        assert!(s.setup_guide().is_none());
+        s.capture_service = true;
+        s.capture_access = Access::Granted;
+        s.tend_setup();
+        assert!(!s.setup_just_finished);
     }
 
     #[cfg(feature = "managed-reader")]

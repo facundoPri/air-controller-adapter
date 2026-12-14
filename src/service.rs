@@ -214,10 +214,16 @@ pub mod watch {
                 .name("aca-service-status".into())
                 .spawn(|| {
                     loop {
-                        let status = super::status();
                         let shared = shared();
+                        // Clear a pending refresh first and stamp the time the
+                        // question was asked, so an answer that was already
+                        // in flight never looks newer than a later event.
+                        shared.last.lock().unwrap().2 = false;
+                        let asked = Instant::now();
+                        let status = super::status();
                         let mut last = shared.last.lock().unwrap();
-                        *last = (status, Some(Instant::now()), false);
+                        last.0 = status;
+                        last.1 = Some(asked);
                         let _ = shared
                             .wake
                             .wait_timeout_while(last, Duration::from_secs(1), |l| !l.2)
