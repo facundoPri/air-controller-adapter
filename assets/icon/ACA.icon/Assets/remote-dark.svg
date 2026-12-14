@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<defs>
+<linearGradient id="body" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#5A646A"/><stop offset="0.55" stop-color="#424A4F"/><stop offset="1" stop-color="#30373B"/></linearGradient>
+<radialGradient id="home" cx="0.4" cy="0.35" r="0.7"><stop offset="0" stop-color="#D9FFFB"/><stop offset="1" stop-color="#2EE6D6"/></radialGradient>
+</defs>
+<g transform="rotate(32 512 512) translate(0 60)">
+<rect x="424" y="250" width="176" height="620" rx="88" fill="url(#body)" stroke="#5A6469" stroke-width="4"/>
+<circle cx="512" cy="336" r="30" fill="url(#home)"/>
+<circle cx="512" cy="470" r="58" fill="none" stroke="#7C878E" stroke-width="16"/>
+<circle cx="512" cy="470" r="22" fill="#7C878E"/>
+</g>
+</svg>

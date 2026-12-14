@@ -1,0 +1,94 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:0.21569,0.89804,0.83922,1.00000",
+          "srgb:0.01961,0.52941,0.48627,1.00000"
+        ]
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.09020,0.18039,0.18431,1.00000",
+          "srgb:0.03137,0.06275,0.06667,1.00000"
+        ]
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "Signal",
+      "layers": [
+        {
+          "name": "Signal",
+          "image-name-specializations": [
+            {
+              "value": "signal.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "signal-dark.svg"
+            }
+          ],
+          "glass": false,
+          "position": {
+            "scale": 1.18,
+            "translation-in-points": [
+              0,
+              24
+            ]
+          }
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.3
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "Remote",
+      "layers": [
+        {
+          "name": "Remote",
+          "image-name-specializations": [
+            {
+              "value": "remote.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "remote-dark.svg"
+            }
+          ],
+          "glass": false,
+          "position": {
+            "scale": 1.18,
+            "translation-in-points": [
+              0,
+              24
+            ]
+          }
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}
