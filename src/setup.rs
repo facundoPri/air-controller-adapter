@@ -161,7 +161,7 @@ pub fn guide(f: &Facts) -> Option<Guide> {
         ),
         Step::EnableService => {
             let purpose = if f.upgraded {
-                "ACA now reads the remote's buttons in the background by itself, without a separate ACA Reader. macOS asks to approve this once more."
+                "ACA now reads the remote's buttons in the background by itself, without a separate ACA Reader, so it is enabled once more."
             } else {
                 "Starts ACA's background reader, which reads the remote's buttons while you use other apps."
             };
@@ -424,7 +424,7 @@ mod tests {
         f.accessibility = true;
         let g = guide(&f).unwrap();
         assert_eq!(g.action, Some(Action::OpenLoginItems));
-        assert!(g.purpose.contains("once more"));
+        assert!(g.purpose.contains("enabled once more"));
         f.service = Some(Status::Enabled);
         f.reader_up = true;
         f.reader_input = Access::Granted;

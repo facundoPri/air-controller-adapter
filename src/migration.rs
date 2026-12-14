@@ -10,7 +10,7 @@
 //! 2. if so, unregisters it, which also stops its process, and removes the
 //!    old helper's privacy entries, which nothing uses any more;
 //! 3. leaves a marker so setup explains, across a Reopen ACA, why macOS asks
-//!    to approve the background item once more.
+//!    to enable the background item once more.
 //!
 //! ACA's own permissions and the data folder (configuration and mappings)
 //! are never touched: they belong to ACA, which keeps its identity.

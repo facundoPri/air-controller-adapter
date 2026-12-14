@@ -8,7 +8,7 @@ ACA and its background reader are now one app. There is no separate ACA Reader a
 - **Automatic upgrade from preview.4 to preview.7.** Replace `ACA.app` in Applications and open it. ACA then:
   1. removes the old ACA Reader service, which also stops it;
   2. removes the old ACA Reader entry from Input Monitoring;
-  3. asks you to approve its background item in **Enable ACA**, explaining why it asks once more.
+  3. shows **Enable ACA** once more, explaining why. Where ACA was already approved in Login Items & Extensions, macOS did not ask again in testing.
 
   Your configuration, mappings and ACA's own permissions are kept. If the old service cannot be removed, setup shows **Remove old reader** to try again.
 - **A reader left from a previous build restarts itself.** After an in-place update the old background process stays loaded; it now exits when the new ACA connects, and macOS starts the new one.
@@ -18,13 +18,13 @@ ACA and its background reader are now one app. There is no separate ACA Reader a
 
 1. Back up `~/Library/Application Support/ReadyForAirLab/`. Configuration remains v3.
 2. Quit ACA. Download `ACA-v0.1.0-preview.8-macos-arm64.zip`, extract it, and replace `ACA.app` in Applications. Gatekeeper steps are unchanged from preview.6 below.
-3. Open ACA and follow the setup steps. From preview.4 to preview.7, only **Enable ACA** should ask for something.
+3. Open ACA and follow the setup steps. From preview.4 to preview.7, only **Enable ACA** should appear.
 
 ## What to test
 
 Send `~/Library/Logs/ACA/ACA.log` and short notes.
 
-1. **Upgrade.** Setup asks only to approve ACA's background item. Afterwards Input Monitoring lists only **ACA**, and Login Items lists ACA once.
+1. **Upgrade.** Setup shows only **Enable ACA**. Afterwards Input Monitoring lists only **ACA**, and Login Items lists ACA once.
 2. **Remote.** Every button reaches ACA after the upgrade, with no new Input Monitoring prompt.
 3. **Fresh install.** Setup asks for Input Monitoring once, for ACA only.
 
