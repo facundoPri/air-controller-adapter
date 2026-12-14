@@ -48,4 +48,4 @@ codesign --verify --deep --strict "$EXTRACTED"
 "$EXTRACTED/Contents/MacOS/ReadyForAirStudio" --verify-capture
 [ "$("$EXTRACTED/Contents/MacOS/ReadyForAirStudio" --build-info)" = "$INFO" ]
 shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
-printf 'Local artifact (native gate status: see README): %s\n' "$ARCHIVE"
+printf 'Local artifact (native gate status: see docs/RELEASING.md): %s\n' "$ARCHIVE"

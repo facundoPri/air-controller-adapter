@@ -1,6 +1,6 @@
 # Build ACA.app as a workflow artifact, on demand. It publishes nothing:
 # releases are built, signed and published on the maintainer's Mac with
-# script/publish_release.sh (README "Publish a release"), because the signing
+# script/publish_release.sh (docs/RELEASING.md), because the signing
 # certificate and Sparkle's update key are not in CI. A tag push no longer runs
 # this workflow, so publish_release.sh creating the tag does not race it.
 #
