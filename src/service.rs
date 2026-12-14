@@ -1,5 +1,5 @@
 //! Managed reader contract. Registration, permission and HID readiness are separate facts.
-pub const PROTOCOL_VERSION: u64 = 3;
+pub const PROTOCOL_VERSION: u64 = 4;
 
 #[derive(Debug, Clone)]
 pub struct Handshake {
@@ -77,6 +77,8 @@ mod mac {
         fn aca_service_register(error: *mut c_char, cap: usize) -> i32;
         fn aca_service_unregister(error: *mut c_char, cap: usize) -> i32;
         fn aca_service_settings();
+        fn aca_legacy_service_status() -> i32;
+        fn aca_legacy_service_unregister(error: *mut c_char, cap: usize) -> i32;
         fn aca_stable_identity() -> i32;
         fn aca_channel_connect(fd: *mut i32, error: *mut c_char, cap: usize) -> *mut c_void;
         fn aca_channel_drop(channel: *mut c_void);
@@ -93,14 +95,24 @@ mod mac {
                 .into_owned())
         }
     }
-    pub fn status() -> Status {
-        match unsafe { aca_service_status() } {
+    fn status_from(code: i32) -> Status {
+        match code {
             0 => Status::NotRegistered,
             1 => Status::Enabled,
             2 => Status::RequiresApproval,
             3 => Status::NotFound,
             _ => Status::Unknown,
         }
+    }
+    pub fn status() -> Status {
+        status_from(unsafe { aca_service_status() })
+    }
+    /// The separate "ACA Reader" service registered by preview.4 to preview.7.
+    pub fn legacy_status() -> Status {
+        status_from(unsafe { aca_legacy_service_status() })
+    }
+    pub fn unregister_legacy() -> Result<(), String> {
+        operation(aca_legacy_service_unregister)
     }
     pub fn signed() -> bool {
         unsafe { aca_stable_identity() != 0 }
