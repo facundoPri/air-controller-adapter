@@ -57,10 +57,12 @@ def main():
         'ACAIsolatedDataRoot': str(state),
     })
     info.write_bytes(plistlib.dumps(plist))
-    daemon = app / 'Contents/Library/LaunchDaemons/dev.facundo.ReadyForAirCapture.plist'
-    daemon_plist = plistlib.loads(daemon.read_bytes())
-    daemon_plist['AssociatedBundleIdentifiers'] = [plist['CFBundleIdentifier']]
-    daemon.write_bytes(plistlib.dumps(daemon_plist))
+    # The reader's plist, and the retired one kept only for its removal.
+    for name in ('dev.facundo.ACA.Reader.plist', 'dev.facundo.ReadyForAirCapture.plist'):
+        daemon = app / 'Contents/Library/LaunchDaemons' / name
+        daemon_plist = plistlib.loads(daemon.read_bytes())
+        daemon_plist['AssociatedBundleIdentifiers'] = [plist['CFBundleIdentifier']]
+        daemon.write_bytes(plistlib.dumps(daemon_plist))
     # XPC authenticates this code identifier; the GUI bundle ID stays unique for QA isolation.
     code_id = 'dev.facundo.ReadyForAirStudio' if identity != '-' else plist['CFBundleIdentifier']
     subprocess.run(['codesign', '--force', '--options', 'runtime', '--timestamp=none',
