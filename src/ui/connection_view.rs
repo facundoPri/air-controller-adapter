@@ -295,7 +295,7 @@ impl StudioApp {
             .child(heading("Permissions & reader"))
             .when_some(status.service_error.clone(), |d, error| d.child(caption(error).text_color(rgb(DANGER))))
             .child(caption(
-                if cfg!(feature = "managed-reader") { "ACA and its background ACA Reader are separate entries in Privacy & Security, and each needs its own Input Monitoring." } else { "Studio and ACA Capture are separate apps in Privacy & Security; each needs its own Input Monitoring." },
+                if cfg!(feature = "managed-reader") { "ACA and its background reader are one app: one Input Monitoring switch covers both." } else { "Studio and ACA Capture are separate apps in Privacy & Security; each needs its own Input Monitoring." },
             ))
             .children(permissions::Grant::ALL.map(|kind| self.permission_row(kind, status, capture, cx)))
             .when(cfg!(feature = "managed-reader"), |d| d.child(row(
@@ -340,20 +340,6 @@ impl StudioApp {
                     .items_center()
                     .gap_2()
                     .child(caption(if cfg!(feature = "managed-reader") { "Setup above asks for each permission in order. These states update by themselves." } else { "Missing from a list in Settings? Add it with + from the app folder." }))
-                    .when(cfg!(feature = "managed-reader"), |d| d.child(
-                        Button::new("show-internal-reader").label("Show reader").small().ghost()
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                let result = std::env::current_exe().map_err(|e| e.to_string())
-                                    .and_then(|exe| ready_for_air::session::packaged_helper(&exe))
-                                    .and_then(|helper| {
-                                        ready_for_air::session::verify_packaged_helper(&helper)?;
-                                        let bundle = helper.ancestors().nth(3).ok_or("Reader bundle not found")?;
-                                        std::process::Command::new("/usr/bin/open").arg("-R").arg(bundle).status()
-                                            .map_err(|e| e.to_string()).and_then(|s| if s.success() { Ok("ACA Reader shown in Finder. Add this app only if macOS identifies it as the entry that needs Input Monitoring.".into()) } else { Err("Could not open Finder".into()) })
-                                    });
-                                this.report("connection", result); cx.notify();
-                            }))
-                    ))
                     .child(
                         Button::new("show-permission-apps")
                             .label(if cfg!(feature = "managed-reader") { "Show ACA" } else { "Show apps" })

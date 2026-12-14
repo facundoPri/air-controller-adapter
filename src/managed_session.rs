@@ -139,19 +139,22 @@ impl Launcher {
 // Registration cannot be cancelled while macOS owns an authorization operation.
 // Its completion is reaped, and capture is separately gated by connection intent.
 
+/// The background reader's launchd plist. Since preview.8 the reader is ACA's
+/// own executable, so the plist is what must be intact inside the bundle.
+pub const READER_PLIST: &str = "Contents/Library/LaunchDaemons/dev.facundo.ACA.Reader.plist";
 pub fn packaged_helper(executable: &Path) -> Result<PathBuf, String> {
     let app = executable
         .ancestors()
         .nth(3)
         .ok_or("ACA app bundle not found")?;
-    Ok(app.join("Contents/Library/Helpers/ACA Reader.app/Contents/MacOS/ReadyForAirCapture"))
+    Ok(app.join(READER_PLIST))
 }
 pub fn verify_packaged_helper(helper: &Path) -> Result<(), String> {
     let app = helper
         .ancestors()
-        .nth(7)
+        .nth(4)
         .ok_or("ACA app bundle not found")?;
-    for path in helper.ancestors().take(8) {
+    for path in helper.ancestors().take(5) {
         let metadata = std::fs::symlink_metadata(path)
             .map_err(|_| "ACA's internal reader is missing. Reinstall the complete app.")?;
         if metadata.file_type().is_symlink() {
@@ -159,7 +162,7 @@ pub fn verify_packaged_helper(helper: &Path) -> Result<(), String> {
         }
     }
     if !helper.is_file() {
-        return Err("The reader is not an executable file".into());
+        return Err("ACA's background reader is missing. Reinstall the complete app.".into());
     }
     if !signature_valid(app)? {
         return Err("ACA's signature is invalid. Reinstall the complete signed app.".into());

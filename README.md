@@ -8,9 +8,9 @@ Customize your **Motorola Ready For Air Remote MR-01** with a native Mac app bui
 
 ## Keyboard preview
 
-[**Download v0.1.0-preview.7**](https://github.com/facundoPri/air-controller-adapter/releases/tag/v0.1.0-preview.7) · [Release notes](RELEASE_NOTES.md) · [All releases](https://github.com/facundoPri/air-controller-adapter/releases)
+[**Download v0.1.0-preview.8**](https://github.com/facundoPri/air-controller-adapter/releases/tag/v0.1.0-preview.8) · [Release notes](RELEASE_NOTES.md) · [All releases](https://github.com/facundoPri/air-controller-adapter/releases)
 
-Download `ACA-v0.1.0-preview.7-macos-arm64.zip` under **Assets**. The source archives are not applications. This experimental Apple Silicon release includes one **ACA.app**, its embedded managed reader, and the virtual keyboard feature. It replaces the earlier two-app packaging. There are no Intel, Windows or Linux binaries.
+Download `ACA-v0.1.0-preview.8-macos-arm64.zip` under **Assets**. The source archives are not applications. This experimental Apple Silicon release includes one **ACA.app**, which also runs as its own background reader, and the virtual keyboard feature. It replaces the earlier two-app packaging. There are no Intel, Windows or Linux binaries.
 
 The app is signed with an **Apple Development** certificate, not Developer ID, and is **not notarized**. Gatekeeper may block it. Fresh-machine installation and permission setup have not been validated. The bundle declares macOS 13 as its minimum; earlier macOS versions than the development machine have not been fully tested.
 
@@ -19,15 +19,15 @@ The keyboard implementation and automated tests are available, but native text i
 ## Install and connect
 
 1. Back up `~/Library/Application Support/ReadyForAirLab/` before upgrading. Keep your previous application and configuration backup for rollback.
-2. If using an existing single-app candidate, choose **Disconnect**, wait for cleanup, then **Connection → Diagnostics → Remove background service** and wait for success before quitting or replacing it. Quitting alone leaves the service registered. Quit both apps if upgrading from the legacy Studio/Capture pair.
-3. Extract the ZIP and move the complete `ACA.app` to a stable location such as Applications. Keep the embedded reader inside the app. Do not run older ACA versions alongside it.
+2. **Upgrading from preview.4 to preview.7** (ACA with a separate ACA Reader): quit ACA and replace `ACA.app` in Applications. On first launch ACA removes the old ACA Reader service and its privacy entry by itself, then shows **Enable ACA** once more (macOS may ask to approve ACA in Login Items & Extensions). Your configuration, mappings and ACA's own permissions are kept. Quit both apps if upgrading from the legacy Studio/Capture pair.
+3. Extract the ZIP and move the complete `ACA.app` to a stable location such as Applications. Do not run older ACA versions alongside it.
 4. Open ACA. If macOS blocks it, follow [Apple's instructions for opening an app from an unidentified developer](https://support.apple.com/102445): **Open Anyway** in Privacy & Security, then an administrator's password. If **Open Anyway** is unavailable, record the message; do not disable Gatekeeper globally.
    - **If the Dock icon keeps bouncing and no window opens** after Open Anyway and the password, macOS's first security check of ACA is stuck. Restart the Mac, or run `sudo killall syspolicyd` in Terminal (macOS restarts it at once), then open ACA again.
    - Removing quarantine with `xattr -dr com.apple.quarantine ACA.app` does not help while that check is stuck: every launch waits for it. See [issue #10](https://github.com/facundoPri/air-controller-adapter/issues/10).
 5. Open ACA from Applications. On first run it shows **Setup**: one step at a time, in a fixed order, each with one sentence on what it is for and one button. A step that is already done is skipped, and each step advances by itself when macOS reports the change.
    - **Move ACA to Applications**: only shown when macOS runs ACA from a temporary copy (App Translocation).
-   - **Enable ACA**: registers the embedded reader. Approve ACA in Login Items & Extensions if macOS asks; ACA Reader then starts by itself.
-   - **Input Monitoring** for ACA and ACA Reader together: one button opens the list, and a small "ACA permissions" window floats beside it with both icons. Switch both on, or drag both icons into the list. macOS applies ACA's own switch only after ACA restarts: choose **Quit & Reopen** in the macOS prompt or **Reopen ACA** in the step, and setup resumes there. ACA Reader is picked up without asking again.
+   - **Enable ACA**: registers ACA's background reader, which is ACA itself started by macOS in the background. Approve ACA in Login Items & Extensions if macOS asks; the reader then starts by itself. After an upgrade from preview.4 to preview.7, this step first removes the old ACA Reader service.
+   - **Input Monitoring**: one switch, ACA, covers ACA and its background reader. One button opens the list and a small "ACA permissions" window floats beside it with ACA's icon to drag in. macOS applies the switch to ACA only after ACA restarts: choose **Quit & Reopen** in the macOS prompt or **Reopen ACA** in the step, and setup resumes there. The background reader picks up the same switch without asking again.
    - **Accessibility**: actions, the pointer and typing. macOS 27 titles this list **Device Control and Data Access**.
    - Setup ends with **Done** and **Connect the remote**. **Connection → Permissions & reader** keeps showing each state. Bluetooth is asked when ACA first searches for the remote.
 7. For a new remote, hold **Back + OK** until the LED flashes. Choose **Connection → Pair a remote** to search directly, even when the MR-01 is absent from Bluetooth Settings. **Search again** retries a failed search inside ACA. These controls preserve mappings and macOS pairings while clearing ACA’s previous device selection. Check actual button activity: a BLE link or authenticated reader alone does not establish working capture.
@@ -82,10 +82,10 @@ sh script/cargo.sh test --locked
 Build into a new directory with the keyboard explicitly enabled and an available Apple signing certificate:
 
 ```sh
-ACA_VIRTUAL_KEYBOARD=1 ACA_BUILD_ID=v0.1.0-preview.7 \
-READY_AIR_PROFILE=release READY_AIR_DIST="$PWD/dist/preview.7" \
+ACA_VIRTUAL_KEYBOARD=1 ACA_BUILD_ID=v0.1.0-preview.8 \
+READY_AIR_PROFILE=release READY_AIR_DIST="$PWD/dist/preview.8" \
 READY_AIR_SIGN_IDENTITY='<Apple signing identity>' sh script/build_unified.sh
-READY_AIR_DIST="$PWD/dist/preview.7" sh script/package_unified.sh
+READY_AIR_DIST="$PWD/dist/preview.8" sh script/package_unified.sh
 ```
 
 The build refuses to overwrite an existing candidate. Ad-hoc signing cannot enable the managed service. Packaging checks the app and reader signatures, matching build IDs and Apple Silicon architecture, then extracts and verifies the ZIP. It does not install, register or publish anything. The executable supports `--build-info`, `--verify-capture`, `--service-status` and a bounded `--probe-reader` diagnostic that reads reports without executing mappings. Probe builds cannot be packaged for use.

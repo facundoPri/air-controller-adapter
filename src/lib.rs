@@ -25,6 +25,8 @@ pub mod permissions;
 
 pub mod setup;
 
+pub mod migration;
+
 mod report;
 
 mod configuration;

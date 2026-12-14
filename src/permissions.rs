@@ -178,7 +178,9 @@ pub enum Grant {
     AppAccessibility,
     /// ACA searches for and pairs a new remote.
     AppBluetooth,
-    /// The embedded ACA Reader reads the remote while actions are on.
+    /// ACA's background reader (ACA's own executable, run by launchd) reads
+    /// the remote while actions are on. It shares ACA's Input Monitoring
+    /// entry, so this is the same switch as `AppInput`, seen from the reader.
     ReaderInput,
 }
 impl Grant {
@@ -191,7 +193,7 @@ impl Grant {
     pub fn title(self) -> &'static str {
         match self {
             Self::AppInput => "ACA · Input Monitoring",
-            Self::ReaderInput => "ACA Reader · Input Monitoring",
+            Self::ReaderInput => "ACA background reader · Input Monitoring",
             Self::AppAccessibility => "ACA · Accessibility",
             Self::AppBluetooth => "ACA · Bluetooth",
         }
@@ -203,7 +205,7 @@ impl Grant {
                 "Lets ACA see every remote button while you edit and identify buttons."
             }
             Self::ReaderInput => {
-                "Lets the background reader receive every button so your actions and the keyboard run."
+                "The same ACA switch, as the background reader sees it: your actions and the keyboard need it."
             }
             Self::AppAccessibility => {
                 "Lets ACA perform actions, move the pointer and type with the virtual keyboard."
@@ -229,20 +231,11 @@ impl Grant {
         }
     }
     fn subject(self) -> &'static str {
-        if self == Self::ReaderInput {
-            "ACA Reader"
-        } else {
-            "ACA"
-        }
+        "ACA"
     }
     /// The bundle that belongs in this list, when ACA runs from its app.
     pub fn bundle(self) -> Option<std::path::PathBuf> {
-        let app = app_bundle(&std::env::current_exe().ok()?)?;
-        Some(if self == Self::ReaderInput {
-            app.join("Contents/Library/Helpers/ACA Reader.app")
-        } else {
-            app
-        })
+        app_bundle(&std::env::current_exe().ok()?)
     }
     /// Whether this permission is allowed in `snapshot` plus the reader's report.
     pub fn met(self, snapshot: Snapshot, reader: Access) -> Option<bool> {
@@ -316,14 +309,22 @@ pub fn grant_together(kinds: &[Grant]) -> Result<String, String> {
         }
     }
     open_settings(first.pane())?;
-    let names = kinds.iter().map(|k| k.subject()).collect::<Vec<_>>();
+    // ACA and its background reader share one entry: ask for it once.
+    let mut names = kinds.iter().map(|k| k.subject()).collect::<Vec<_>>();
+    names.dedup();
+    let one = names.len() == 1;
     let who = names.join(" and ");
-    let title = if kinds.len() == 1 {
+    let title = if one {
         first.title().to_string()
     } else {
         format!("{who} · {}", first.list())
     };
-    let detail = if kinds.len() == 1 {
+    let detail = if one && first.pane() == "input" && cfg!(feature = "managed-reader") {
+        format!(
+            "In {}, switch on {who}. One switch covers ACA and its background reader.",
+            first.list(),
+        )
+    } else if one {
         format!(
             "In {}, switch on {}. {}",
             first.list(),
@@ -337,17 +338,14 @@ pub fn grant_together(kinds: &[Grant]) -> Result<String, String> {
             who
         )
     };
-    let bundles = kinds.iter().filter_map(|k| k.bundle()).collect::<Vec<_>>();
-    if bundles.len() == kinds.len() {
+    let mut bundles = kinds.iter().filter_map(|k| k.bundle()).collect::<Vec<_>>();
+    bundles.dedup();
+    if bundles.len() == names.len() {
         show_guide(&title, &detail, &bundles);
         Ok(format!(
             "Settings opened on {}. Switch on {who}, or drag {} from the small ACA window into the list. This updates by itself.",
             first.list(),
-            if kinds.len() == 1 {
-                "its icon"
-            } else {
-                "their icons"
-            },
+            if one { "its icon" } else { "their icons" },
         ))
     } else {
         Ok(format!(

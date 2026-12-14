@@ -6,15 +6,20 @@ cd "$ROOT"
 DIST="${READY_AIR_DIST:-$ROOT/dist/unified}"
 APP="$DIST/ACA.app"
 EXE="$APP/Contents/MacOS/ReadyForAirStudio"
-READER="$APP/Contents/Library/Helpers/ACA Reader.app"
 INFO=$("$EXE" --build-info)
 case "$INFO" in 'managed-reader '*) ;; *) echo 'Only the normal managed-reader app can be packaged; probe and legacy artifacts are refused.' >&2; exit 2 ;; esac
 BUILD=${INFO#managed-reader }
-[ "$("$READER/Contents/MacOS/ReadyForAirCapture" --build-info)" = "$BUILD" ] || { echo 'Mixed reader/app builds' >&2; exit 1; }
 [ "$(lipo -archs "$EXE")" = arm64 ]
-[ "$(lipo -archs "$READER/Contents/MacOS/ReadyForAirCapture")" = arm64 ]
+# One app: no separate reader bundle may ship.
+[ ! -e "$APP/Contents/Library/Helpers" ] || { echo 'Unexpected helper bundle' >&2; exit 1; }
+plutil -lint "$APP/Contents/Library/LaunchDaemons/dev.facundo.ACA.Reader.plist" >/dev/null
+[ "$(plutil -extract BundleProgram raw "$APP/Contents/Library/LaunchDaemons/dev.facundo.ACA.Reader.plist")" = Contents/MacOS/ReadyForAirStudio ]
+# The retired label must ship so the upgrade can unregister it, and must never run the reader.
+RETIRED="$APP/Contents/Library/LaunchDaemons/dev.facundo.ReadyForAirCapture.plist"
+plutil -lint "$RETIRED" >/dev/null
+[ "$(plutil -extract ProgramArguments.1 raw "$RETIRED")" = --retired-service ]
+if plutil -extract MachServices xml1 -o - "$RETIRED" >/dev/null 2>&1; then echo "Retired plist must not offer a Mach service" >&2; exit 1; fi
 "$EXE" --verify-capture
-codesign --verify --strict "$READER"
 codesign --verify --deep --strict "$APP"
 STAGE=$(mktemp -d "${TMPDIR:-/tmp/}aca-unified-package.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT HUP INT TERM
@@ -28,7 +33,6 @@ ARCHIVE="$ROOT/dist/releases/local/ACA-local-$BUILD-macos-arm64.zip"
 ditto --noextattr --norsrc -c -k --keepParent "$STAGE/ACA" "$ARCHIVE"
 ditto -x -k "$ARCHIVE" "$STAGE/extracted"
 EXTRACTED="$STAGE/extracted/ACA/ACA.app"
-codesign --verify --strict "$EXTRACTED/Contents/Library/Helpers/ACA Reader.app"
 codesign --verify --deep --strict "$EXTRACTED"
 "$EXTRACTED/Contents/MacOS/ReadyForAirStudio" --verify-capture
 [ "$("$EXTRACTED/Contents/MacOS/ReadyForAirStudio" --build-info)" = "$INFO" ]

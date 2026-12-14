@@ -757,6 +757,8 @@ pub struct Studio {
     /// The reader's Input Monitoring as it last answered, kept while it
     /// restarts so a finished step does not reopen for a moment.
     reader_input_known: crate::permissions::Access,
+    /// Removing the separate reader service of preview.4 to preview.7.
+    migration: crate::migration::Migration,
     /// Since when the enabled service's reader has not answered.
     reader_down_since: Option<Instant>,
     setup_rearmed: Option<Instant>,
@@ -777,6 +779,7 @@ impl Studio {
     }
     fn new_inner(root: PathBuf, start_io: bool) -> Self {
         let asked_input = root.join(SETUP_ASKED).exists();
+        let migration = crate::migration::Migration::new(&root);
         let (tx, rx) = mpsc::sync_channel(4096);
         let (work_tx, work_req) = mpsc::sync_channel::<QueuedAction>(16);
         let (done_tx, work_rx) = mpsc::channel();
@@ -897,6 +900,7 @@ impl Studio {
             setup_just_finished: false,
             setup_was_open: false,
             reader_input_known: Default::default(),
+            migration,
             reader_down_since: None,
             setup_rearmed: None,
             setup_reader_requested: None,
@@ -927,6 +931,8 @@ impl Studio {
         if s.instance.is_some() {
             #[cfg(feature = "managed-reader")]
             crate::session::prepare_signature_check();
+            #[cfg(feature = "managed-reader")]
+            s.migration.start(s.root.clone());
             s.start_listening();
         }
         s
@@ -1395,7 +1401,7 @@ impl Studio {
                 if self.io_enabled {
                     let _ = self.grant(crate::permissions::Grant::ReaderInput);
                 }
-                Ok("Asked macOS to list ACA Reader in Input Monitoring. Switch it on; this status updates by itself.".into())
+                Ok("Asked macOS to list ACA in Input Monitoring. Switch it on; the background reader uses the same switch and this status updates by itself.".into())
             }
             ConnectionCommand::ResolveSetup
                 if self.setup_guide().is_some_and(|g| {
@@ -1724,6 +1730,12 @@ impl Studio {
                 self.reader_input_known
             },
             asked_input: self.setup_asked_input,
+            legacy: if managed {
+                self.migration.state()
+            } else {
+                Default::default()
+            },
+            upgraded: managed && self.migration.upgraded(),
         }
     }
     /// The current setup step, or `None` once ACA is set up. While ACA is
@@ -1769,6 +1781,10 @@ impl Studio {
         use crate::{permissions::Grant, setup::Action};
         let result = match action {
             Action::QuitToMove | Action::ReopenAca => Ok(String::new()),
+            Action::RemoveOldReader => {
+                self.migration.start(self.root.clone());
+                Ok("Removing the previous ACA Reader service…".into())
+            }
             Action::EnableService => self.connection_command(ConnectionCommand::EnableService),
             Action::OpenLoginItems => {
                 crate::service::open_settings();
@@ -1829,7 +1845,19 @@ impl Studio {
             self.setup_just_finished = true;
             self.setup_asked_input = false;
             let _ = std::fs::remove_file(self.root.join(SETUP_ASKED));
+            self.migration.forget(&self.root);
             self.diagnostic(&format!("setup finished {}", self.permission_summary()));
+        }
+        // Set up without the guide ever showing (the new service was already
+        // enabled): the upgrade explanation is no longer needed either.
+        if guide.is_none()
+            && self.migration.upgraded()
+            && matches!(
+                self.migration.state(),
+                crate::setup::Legacy::Gone | crate::setup::Legacy::Stuck(_)
+            )
+        {
+            self.migration.forget(&self.root);
         }
         self.setup_was_open = guide
             .as_ref()
@@ -1985,7 +2013,8 @@ impl Studio {
             use crate::setup::Action;
             let next = guide.action.and_then(|action| match action {
                 Action::QuitToMove => None,
-                Action::EnableService => Some(SetupAction::EnableService),
+                // Both run through setup_action; the label is the step's.
+                Action::EnableService | Action::RemoveOldReader => Some(SetupAction::EnableService),
                 Action::OpenLoginItems => Some(SetupAction::ApproveService),
                 Action::OpenInputMonitoring | Action::ReopenAca
                     if !self.permission_snapshot.input.allowed() =>
@@ -2134,7 +2163,12 @@ impl Studio {
             service_error: {
                 #[cfg(feature = "managed-reader")]
                 {
-                    self.launcher.last_error.clone()
+                    self.launcher.last_error.clone().or_else(|| match self.migration.state() {
+                        crate::setup::Legacy::Stuck(error) => Some(format!(
+                            "The previous ACA Reader service could not be removed: {error} Switch off the older ACA entry in Login Items & Extensions, or restart the Mac and open ACA again."
+                        )),
+                        _ => None,
+                    })
                 }
                 #[cfg(not(feature = "managed-reader"))]
                 {

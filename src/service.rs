@@ -1,5 +1,5 @@
 //! Managed reader contract. Registration, permission and HID readiness are separate facts.
-pub const PROTOCOL_VERSION: u64 = 3;
+pub const PROTOCOL_VERSION: u64 = 4;
 
 #[derive(Debug, Clone)]
 pub struct Handshake {
@@ -77,6 +77,8 @@ mod mac {
         fn aca_service_register(error: *mut c_char, cap: usize) -> i32;
         fn aca_service_unregister(error: *mut c_char, cap: usize) -> i32;
         fn aca_service_settings();
+        fn aca_legacy_service_status() -> i32;
+        fn aca_legacy_service_unregister(error: *mut c_char, cap: usize) -> i32;
         fn aca_stable_identity() -> i32;
         fn aca_channel_connect(fd: *mut i32, error: *mut c_char, cap: usize) -> *mut c_void;
         fn aca_channel_drop(channel: *mut c_void);
@@ -93,14 +95,24 @@ mod mac {
                 .into_owned())
         }
     }
-    pub fn status() -> Status {
-        match unsafe { aca_service_status() } {
+    fn status_from(code: i32) -> Status {
+        match code {
             0 => Status::NotRegistered,
             1 => Status::Enabled,
             2 => Status::RequiresApproval,
             3 => Status::NotFound,
             _ => Status::Unknown,
         }
+    }
+    pub fn status() -> Status {
+        status_from(unsafe { aca_service_status() })
+    }
+    /// The separate "ACA Reader" service registered by preview.4 to preview.7.
+    pub fn legacy_status() -> Status {
+        status_from(unsafe { aca_legacy_service_status() })
+    }
+    pub fn unregister_legacy() -> Result<(), String> {
+        operation(aca_legacy_service_unregister)
     }
     pub fn signed() -> bool {
         unsafe { aca_stable_identity() != 0 }
@@ -129,6 +141,18 @@ mod mac {
     unsafe impl Send for Channel {}
     impl Channel {
         pub fn connect() -> Result<(Self, UnixStream), String> {
+            match Self::connect_once() {
+                // After an update the reader may still run the previous
+                // executable; it exits on this answer and launchd starts the
+                // new one, so one retry reaches the matching build.
+                Err(e) if is_stale_reader(&e) => {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    Self::connect_once()
+                }
+                result => result,
+            }
+        }
+        fn connect_once() -> Result<(Self, UnixStream), String> {
             let mut fd = -1;
             let mut error = [0; 2048];
             let channel = unsafe { aca_channel_connect(&mut fd, error.as_mut_ptr(), error.len()) };
@@ -144,6 +168,9 @@ mod mac {
         fn drop(&mut self) {
             unsafe { aca_channel_drop(self.0) }
         }
+    }
+    fn is_stale_reader(error: &str) -> bool {
+        error.contains("Reader version mismatch") || error.contains("from another ACA build")
     }
     #[unsafe(no_mangle)]
     extern "C" fn aca_build_id() -> *const c_char {
@@ -366,5 +393,65 @@ impl CaptureLease {
             return Err("ACA heartbeat expired; remote released".into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod packaging_tests {
+    //! The reader is wired in three places that must agree: the build script
+    //! (its launchd plists), the native adapter (labels and protocol) and the
+    //! Rust constants. A mismatch only shows on a signed install, so check it here.
+    const BUILD: &str = include_str!("../script/build_unified.sh");
+    const NATIVE: &str = include_str!("../native/service.m");
+
+    fn plist<'a>(name: &str) -> &'a str {
+        let start = BUILD
+            .find(&format!("LaunchDaemons/{name}\" <<'PLIST'"))
+            .unwrap_or_else(|| panic!("{name} is not written by the build"));
+        let rest = &BUILD[start..];
+        &rest[..rest[1..].find("\nPLIST").unwrap()]
+    }
+
+    #[test]
+    fn the_native_protocol_matches_rust() {
+        assert!(NATIVE.contains(&format!(
+            "static const uint64_t ACAProtocol = {};",
+            super::PROTOCOL_VERSION
+        )));
+        assert!(!NATIVE.contains("\"protocol\", 3"));
+    }
+
+    #[test]
+    fn the_reader_is_acas_own_executable_under_the_new_label() {
+        let reader = plist("dev.facundo.ACA.Reader.plist");
+        assert!(reader.contains("<key>Label</key><string>dev.facundo.ACA.Reader</string>"));
+        assert!(
+            reader.contains(
+                "<key>BundleProgram</key><string>Contents/MacOS/ReadyForAirStudio</string>"
+            )
+        );
+        assert!(reader.contains("<string>--service</string>"));
+        assert!(reader.contains("<key>dev.facundo.ACA.Reader</key><true/>"));
+        assert!(NATIVE.contains("Plist = @\"dev.facundo.ACA.Reader.plist\""));
+        assert!(NATIVE.contains("Service = \"dev.facundo.ACA.Reader\""));
+        // Both ends require ACA's own signing identity.
+        assert!(NATIVE.contains("Identity = @\"dev.facundo.ReadyForAirStudio\""));
+        assert!(!NATIVE.contains("peer_requirement(@\"dev.facundo.ReadyForAirCapture\")"));
+        #[cfg(feature = "managed-reader")]
+        assert!(crate::session::READER_PLIST.ends_with("/dev.facundo.ACA.Reader.plist"));
+        // No separate helper bundle is built any more.
+        assert!(!BUILD.contains("Helpers/ACA Reader.app"));
+        assert!(!BUILD.contains("--bin ready-air-capture"));
+    }
+
+    #[test]
+    fn the_old_label_ships_only_to_be_removed() {
+        let old = plist("dev.facundo.ReadyForAirCapture.plist");
+        assert!(old.contains("<string>--retired-service</string>"));
+        // Nothing can reach it: no Mach service, never started at load.
+        assert!(!old.contains("MachServices"));
+        assert!(!old.contains("RunAtLoad"));
+        assert!(NATIVE.contains("LegacyPlist = @\"dev.facundo.ReadyForAirCapture.plist\""));
+        assert!(NATIVE.contains("int aca_legacy_service_unregister("));
     }
 }

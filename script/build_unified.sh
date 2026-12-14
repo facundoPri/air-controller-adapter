@@ -24,15 +24,13 @@ FEATURE=managed-reader
 if [ "${ACA_NATIVE_PROBE:-0}" = 1 ]; then FEATURE=service-probe; fi
 FEATURES="$FEATURE"
 if [ "${ACA_VIRTUAL_KEYBOARD:-0}" = 1 ]; then FEATURES="$FEATURES virtual-keyboard"; fi
-sh script/cargo.sh build --locked --profile "$PROFILE" --features "$FEATURES" --bin ready-for-air --bin ready-air-capture
+sh script/cargo.sh build --locked --profile "$PROFILE" --features "$FEATURES" --bin ready-for-air
 mkdir -p "$DIST"
 STAGE=$(mktemp -d "$DIST/.aca-build.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT HUP INT TERM
 APP="$STAGE/ACA.app"
-READER="$APP/Contents/Library/Helpers/ACA Reader.app"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Library/LaunchDaemons" "$READER/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Library/LaunchDaemons"
 cp "target/$TARGET/ready-for-air" "$APP/Contents/MacOS/ReadyForAirStudio"
-cp "target/$TARGET/ready-air-capture" "$READER/Contents/MacOS/ReadyForAirCapture"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -41,9 +39,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>dev.facundo.ReadyForAirStudio</string>
 <key>CFBundleName</key><string>ACA</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>9</string>
+<key>CFBundleVersion</key><string>10</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>ACAReleaseVersion</key><string>0.1.0-preview.7</string>
+<key>ACAReleaseVersion</key><string>0.1.0-preview.8</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -53,37 +51,37 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>ACAReaderBuild</key><string>$ACA_BUILD_ID</string>
 </dict></plist>
 PLIST
-cat > "$READER/Contents/Info.plist" <<'PLIST'
+# The background reader is ACA's own executable, so macOS sees one app with
+# one Input Monitoring entry. A new label keeps it apart from the old one.
+cat > "$APP/Contents/Library/LaunchDaemons/dev.facundo.ACA.Reader.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>ReadyForAirCapture</string>
-<key>CFBundleIdentifier</key><string>dev.facundo.ReadyForAirCapture</string>
-<key>CFBundleName</key><string>ACA Reader</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>9</string>
-<key>LSUIElement</key><true/>
+<key>Label</key><string>dev.facundo.ACA.Reader</string>
+<key>AssociatedBundleIdentifiers</key><array><string>dev.facundo.ReadyForAirStudio</string></array>
+<key>BundleProgram</key><string>Contents/MacOS/ReadyForAirStudio</string>
+<key>ProgramArguments</key><array><string>ReadyForAirStudio</string><string>--service</string></array>
+<key>MachServices</key><dict><key>dev.facundo.ACA.Reader</key><true/></dict>
+<key>ProcessType</key><string>Interactive</string>
+<key>ThrottleInterval</key><integer>1</integer>
 </dict></plist>
 PLIST
+# preview.4 to preview.7 registered a separate ACA Reader under this label.
+# Its plist stays only so this ACA can remove that service; it is never
+# registered again, and if launchd ever starts it, it exits at once.
 cat > "$APP/Contents/Library/LaunchDaemons/dev.facundo.ReadyForAirCapture.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>Label</key><string>dev.facundo.ReadyForAirCapture</string>
 <key>AssociatedBundleIdentifiers</key><array><string>dev.facundo.ReadyForAirStudio</string></array>
-<key>BundleProgram</key><string>Contents/Library/Helpers/ACA Reader.app/Contents/MacOS/ReadyForAirCapture</string>
-<key>ProgramArguments</key><array><string>ReadyForAirCapture</string><string>--service</string></array>
-<key>MachServices</key><dict><key>dev.facundo.ReadyForAirCapture</key><true/></dict>
-<key>ProcessType</key><string>Interactive</string>
-<key>ThrottleInterval</key><integer>1</integer>
+<key>BundleProgram</key><string>Contents/MacOS/ReadyForAirStudio</string>
+<key>ProgramArguments</key><array><string>ReadyForAirStudio</string><string>--retired-service</string></array>
 </dict></plist>
 PLIST
-for bundle in "$READER" "$APP"; do
-    codesign --force --options runtime "$TIMESTAMP" --sign "$IDENTITY" "$bundle"
-    codesign --verify --strict "$bundle"
-done
+codesign --force --options runtime "$TIMESTAMP" --sign "$IDENTITY" "$APP"
+codesign --verify --strict "$APP"
 codesign --verify --deep --strict "$APP"
 "$APP/Contents/MacOS/ReadyForAirStudio" --service-status > "$STAGE/SERVICE.txt"
 "$APP/Contents/MacOS/ReadyForAirStudio" --verify-capture
-[ "$("$READER/Contents/MacOS/ReadyForAirCapture" --build-info)" = "$ACA_BUILD_ID" ]
 {
     printf 'Build: %s\nSource commit: %s\n' "$ACA_BUILD_ID" "$(git rev-parse HEAD)"
     if git diff --quiet HEAD --; then

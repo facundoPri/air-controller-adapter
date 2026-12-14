@@ -21,6 +21,18 @@ fn main() {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--data-root" => root = args.next().expect("--data-root needs a path").into(),
+            // The retired preview.7 reader label; nothing to serve.
+            "--retired-service" => return,
+            // launchd starts this same executable as ACA's background reader,
+            // so it shares ACA's signing identity and privacy permissions.
+            #[cfg(all(target_os = "macos", feature = "managed-reader"))]
+            "--service" => {
+                if let Err(error) = ready_for_air::service::run() {
+                    eprintln!("ACA service: {error}");
+                    std::process::exit(1);
+                }
+                return;
+            }
             "--verify-capture" => {
                 let result = std::env::current_exe()
                     .map_err(|e| e.to_string())
