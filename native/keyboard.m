@@ -281,3 +281,27 @@ bool aca_keyboard_take_outside_click(void) {
 bool aca_keyboard_self_active(void) {
     return NSRunningApplication.currentApplication.active;
 }
+
+// The frontmost app's front window, in global display coordinates. Window
+// bounds need no extra permission; titles are never read.
+bool aca_keyboard_front_window(double *x, double *y, double *w, double *h) {
+    @autoreleasepool {
+        NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+        if (!front) return false;
+        pid_t pid = front.processIdentifier;
+        CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+        if (!list) return false;
+        bool found = false;
+        for (NSDictionary *info in (__bridge NSArray *)list) {
+            if ([info[(id)kCGWindowOwnerPID] intValue] != pid || [info[(id)kCGWindowLayer] intValue] != 0) continue;
+            CGRect bounds;
+            if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(id)kCGWindowBounds], &bounds)) continue;
+            if (bounds.size.width < 50 || bounds.size.height < 50) continue;
+            *x = bounds.origin.x; *y = bounds.origin.y; *w = bounds.size.width; *h = bounds.size.height;
+            found = true;
+            break; // front to back: the first is the focused one
+        }
+        CFRelease(list);
+        return found;
+    }
+}

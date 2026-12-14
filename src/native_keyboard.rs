@@ -110,6 +110,28 @@ pub fn pointer_position() -> (f64, f64) {
     }
 }
 
+/// The frontmost app's front window as (x, y, width, height) in global
+/// display coordinates, when it has one on screen.
+pub fn front_window() -> Option<(f64, f64, f64, f64)> {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn aca_keyboard_front_window(
+                x: *mut f64,
+                y: *mut f64,
+                w: *mut f64,
+                h: *mut f64,
+            ) -> bool;
+        }
+        let (mut x, mut y, mut w, mut h) = (0., 0., 0., 0.);
+        unsafe { aca_keyboard_front_window(&mut x, &mut y, &mut w, &mut h) }.then_some((x, y, w, h))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 pub fn move_panel(title: &str, x: f64, y: f64) {
     let Ok(title) = CString::new(title) else {
         return;

@@ -529,19 +529,7 @@ impl StudioApp {
             px(640. * preferences.scale),
             px((52. + rows.len() as f32 * 48.) * preferences.scale),
         );
-        let centered = Bounds::centered(None, dimensions, cx);
-        let origin = preferences
-            .position
-            .map(|p| point(px(p.x), px(p.y)))
-            .filter(|p| {
-                cx.displays().iter().any(|d| {
-                    d.bounds().contains(p)
-                        && d.bounds()
-                            .contains(&point(p.x + dimensions.width, p.y + dimensions.height))
-                })
-            })
-            .unwrap_or(centered.origin);
-        let bounds = Bounds::new(origin, dimensions);
+        let bounds = Bounds::new(keyboard_place(&preferences, dimensions, cx), dimensions);
         let control = self.studio.keyboard_control.clone();
         let (handle, entity) = gpui_kit::open_window(
             WindowOptions {
@@ -680,5 +668,45 @@ mod tests {
         dragged.move_to(point(px(40.), px(30.)));
         dragged.move_to(start);
         assert!(!dragged.selects(Key::Letter('a'), start));
+    }
+}
+
+/// The keyboard opens on the screen of the focused window (or the pointer's
+/// screen), keeping a dragged position's place relative to its screen.
+fn keyboard_place(
+    preferences: &keyboard_model::KeyboardPreferences,
+    dimensions: Size<Pixels>,
+    cx: &App,
+) -> Point<Pixels> {
+    use keyboard_model::{Area, Screen};
+    let area = |b: Bounds<Pixels>| Area {
+        x: f32::from(b.origin.x),
+        y: f32::from(b.origin.y),
+        w: f32::from(b.size.width),
+        h: f32::from(b.size.height),
+    };
+    let screens: Vec<Screen> = cx
+        .displays()
+        .iter()
+        .map(|d| Screen {
+            full: area(d.bounds()),
+            usable: area(d.visible_bounds()),
+        })
+        .collect();
+    let window = native_keyboard::front_window().map(|(x, y, w, h)| Area {
+        x: x as f32,
+        y: y as f32,
+        w: w as f32,
+        h: h as f32,
+    });
+    let (px_, py_) = native_keyboard::pointer_position();
+    let size = (f32::from(dimensions.width), f32::from(dimensions.height));
+    match keyboard_model::keyboard_screen(&screens, window, Some((px_ as f32, py_ as f32))) {
+        Some(i) => {
+            let (x, y) =
+                keyboard_model::keyboard_origin(&screens, screens[i], preferences.position, size);
+            point(px(x), px(y))
+        }
+        None => Bounds::centered(None, dimensions, cx).origin,
     }
 }
