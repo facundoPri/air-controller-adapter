@@ -17,6 +17,8 @@ static const char *Service = "dev.facundo.ACA.Reader";
 // label. Its plist stays in the bundle only so that service can be removed.
 static NSString *const LegacyPlist = @"dev.facundo.ReadyForAirCapture.plist";
 static NSString *const Identity = @"dev.facundo.ReadyForAirStudio";
+// Must match service::PROTOCOL_VERSION; 4 is the single-app reader.
+static const uint64_t ACAProtocol = 4;
 extern void aca_reader_session(int fd, uint32_t uid, uint32_t session);
 extern bool aca_accept_handshake(uint64_t protocol, const char *build);
 extern const char *aca_build_id(void);
@@ -126,7 +128,7 @@ void *aca_channel_connect(int *fd, char *error, size_t cap) {
         });
         xpc_connection_resume(conn);
         xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
-        xpc_dictionary_set_uint64(request, "protocol", 4);
+        xpc_dictionary_set_uint64(request, "protocol", ACAProtocol);
         xpc_dictionary_set_string(request, "build", aca_build_id());
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
         xpc_connection_send_message_with_reply(conn, request, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(xpc_object_t reply) {
@@ -197,22 +199,29 @@ int aca_service_run(char *error, size_t cap) {
                 if (!reply) { xpc_connection_cancel(peer); return; }
                 uint32_t uid = xpc_connection_get_euid(peer), session = xpc_connection_get_asid(peer);
                 const char *rejection = NULL;
+                bool stale = false;
                 if (xpc_dictionary_get_count(message) != 2) rejection = "Invalid connection request";
                 else if (!aca_session_active(uid, session)) rejection = "Only the active local graphical user may capture the remote.";
-                else if (!aca_accept_handshake(xpc_dictionary_get_uint64(message, "protocol"), xpc_dictionary_get_string(message, "build"))) rejection = "Reader version mismatch. Remove the service before enabling this ACA build.";
+                else if (!aca_accept_handshake(xpc_dictionary_get_uint64(message, "protocol"), xpc_dictionary_get_string(message, "build"))) { rejection = "Reader version mismatch; the reader restarts with this ACA build."; stale = true; }
                 else if (occupied || admitted) rejection = "The remote reader is already owned by an ACA session. Close it before retrying.";
                 int pair[2] = {-1, -1};
                 if (!rejection && socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) rejection = "Cannot create capture channel";
                 if (rejection) {
                     xpc_dictionary_set_string(reply, "error", rejection);
                     xpc_connection_send_message(peer, reply);
+                    // A signed ACA of another build means the app was updated
+                    // while this reader kept running the old executable. Exit
+                    // so launchd starts the executable now on disk next time.
+                    if (stale && !occupied) {
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), queue, ^{ exit(0); });
+                    }
                     return;
                 }
                 occupied = true; admitted = true;
                 link->monitor = fcntl(pair[0], F_DUPFD_CLOEXEC, 0);
                 fcntl(pair[0], F_SETFD, FD_CLOEXEC);
                 fcntl(pair[1], F_SETFD, FD_CLOEXEC);
-                xpc_dictionary_set_uint64(reply, "protocol", 3);
+                xpc_dictionary_set_uint64(reply, "protocol", ACAProtocol);
                 xpc_dictionary_set_string(reply, "build", aca_build_id());
                 xpc_dictionary_set_fd(reply, "channel", pair[1]);
                 xpc_connection_send_message(peer, reply);

@@ -141,6 +141,18 @@ mod mac {
     unsafe impl Send for Channel {}
     impl Channel {
         pub fn connect() -> Result<(Self, UnixStream), String> {
+            match Self::connect_once() {
+                // After an update the reader may still run the previous
+                // executable; it exits on this answer and launchd starts the
+                // new one, so one retry reaches the matching build.
+                Err(e) if is_stale_reader(&e) => {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    Self::connect_once()
+                }
+                result => result,
+            }
+        }
+        fn connect_once() -> Result<(Self, UnixStream), String> {
             let mut fd = -1;
             let mut error = [0; 2048];
             let channel = unsafe { aca_channel_connect(&mut fd, error.as_mut_ptr(), error.len()) };
@@ -156,6 +168,9 @@ mod mac {
         fn drop(&mut self) {
             unsafe { aca_channel_drop(self.0) }
         }
+    }
+    fn is_stale_reader(error: &str) -> bool {
+        error.contains("Reader version mismatch") || error.contains("from another ACA build")
     }
     #[unsafe(no_mangle)]
     extern "C" fn aca_build_id() -> *const c_char {
