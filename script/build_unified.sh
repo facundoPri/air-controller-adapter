@@ -38,8 +38,11 @@ mkdir -p "$DIST"
 STAGE=$(mktemp -d "$DIST/.aca-build.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT HUP INT TERM
 APP="$STAGE/ACA.app"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Library/LaunchDaemons" "$APP/Contents/Frameworks"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Library/LaunchDaemons" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
 cp "target/$TARGET/ready-for-air" "$APP/Contents/MacOS/ReadyForAirStudio"
+# App icon, compiled by script/make_icon.sh: Assets.car for macOS 26 and later
+# (light, dark, clear and tinted), ACA.icns for earlier versions.
+cp assets/icon/Assets.car assets/icon/ACA.icns "$APP/Contents/Resources/"
 # ditto keeps the framework's symlinks. ACA is not sandboxed, so Sparkle's XPC
 # services are not needed; the rest is signed with ACA's identity below, as
 # the hardened runtime only loads code from the same team.
@@ -53,6 +56,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleExecutable</key><string>ReadyForAirStudio</string>
 <key>CFBundleIdentifier</key><string>dev.facundo.ReadyForAirStudio</string>
 <key>CFBundleName</key><string>ACA</string>
+<key>CFBundleIconFile</key><string>ACA</string>
+<key>CFBundleIconName</key><string>ACA</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>$BUNDLE_VERSION</string>
 <key>CFBundleShortVersionString</key><string>$VERSION</string>

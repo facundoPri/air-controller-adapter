@@ -1,3 +1,22 @@
+# v0.1.0-preview.9 — New icon
+
+ACA has its own icon: a remote sending a signal, on teal. Nothing else changes.
+
+## Changes
+
+- **App icon.** ACA shows its icon in the Dock, Finder and System Settings instead of the generic app icon. On macOS 26 and later it follows the Dock's icon style: light, dark, clear and tinted. Earlier macOS versions get the same icon in every size from 16 to 1024 pixels.
+- Bundle identifier, signing identity, update feed and configuration are unchanged, so permissions and the **Enable ACA** approval carry over.
+
+## Install
+
+- **From preview.8:** choose **ACA → Check for Updates…** and **Install Update**. ACA quits, is replaced in place and reopens on preview.9.
+- **From earlier versions:** download `ACA-v0.1.0-preview.9-macos-arm64.zip`, extract it and replace `ACA.app` in Applications, as described for preview.8 below.
+
+## What to test
+
+1. **Update.** Check for Updates… offers preview.9, installs it and reopens ACA with no new permission prompt.
+2. **Icon.** The Dock shows the new icon in light and dark mode. If the Dock or Finder still shows the old generic icon, run `killall Dock` once (macOS caches icons).
+
 # v0.1.0-preview.8 — One app
 
 ACA and its background reader are now one app. There is no separate ACA Reader any more, and Input Monitoring needs only ACA's switch.
