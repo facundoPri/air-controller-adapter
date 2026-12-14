@@ -40,14 +40,6 @@ fn requirement(
     )
 }
 
-fn access(a: Access) -> Option<bool> {
-    match a {
-        Access::Unknown => None,
-        Access::Denied => Some(false),
-        Access::Granted | Access::Verified => Some(true),
-    }
-}
-
 /// Opaque identifiers are long; show enough of the end to tell remotes apart.
 fn short_id(id: &str) -> String {
     let tail: String = id
@@ -262,22 +254,11 @@ impl StudioApp {
         status: &ConnectionStatus,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let p = status.permissions;
         let capture = permissions::capture_observation(
             status.capture_access,
             status.capture_authenticated,
             status.reading_verified,
         );
-        let settings = |id: &'static str, pane: &'static str, cx: &mut Context<Self>| {
-            Button::new(id)
-                .label("Open Settings")
-                .small()
-                .ghost()
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.report("connection", permissions::open_settings(pane));
-                    cx.notify();
-                }))
-        };
         let needs_reader = matches!(
             status.next_action,
             Some(
@@ -296,7 +277,7 @@ impl StudioApp {
                 .text_size(px(13.))
                 .child(
                     div()
-                        .w(px(200.))
+                        .w(px(320.))
                         .flex_none()
                         .text_color(rgb(MUTED))
                         .child(label),
@@ -309,37 +290,9 @@ impl StudioApp {
             .child(heading("Permissions & reader"))
             .when_some(status.service_error.clone(), |d, error| d.child(caption(error).text_color(rgb(DANGER))))
             .child(caption(
-                if cfg!(feature = "managed-reader") { "ACA checks its own access and the reader's access separately. Choose Request reader access, then follow the entry macOS identifies in Privacy & Security. Reading is verified after input arrives." } else { "Studio and ACA Capture are separate apps in Privacy & Security; each needs its own Input Monitoring." },
+                if cfg!(feature = "managed-reader") { "ACA and its background ACA Reader are separate entries in Privacy & Security, and each needs its own Input Monitoring. Grant opens the right list and shows the app to drag in. These states update by themselves." } else { "Studio and ACA Capture are separate apps in Privacy & Security; each needs its own Input Monitoring." },
             ))
-            .child(row(
-                if cfg!(feature = "managed-reader") { "ACA · Input Monitoring" } else { "Studio · Input Monitoring" },
-                requirement(access(p.input), "Allowed", "Not allowed", "Not determined"),
-                (!p.input.allowed()).then(|| settings("open-studio-input", "input", cx).into_any_element()),
-            ))
-            .child(row(
-                if cfg!(feature = "managed-reader") { "ACA · Accessibility" } else { "Studio · Accessibility" },
-                requirement(Some(p.accessibility), "Allowed", "Not allowed", ""),
-                (!p.accessibility)
-                    .then(|| settings("open-accessibility", "accessibility", cx).into_any_element()),
-            ))
-            .child(row(
-                if cfg!(feature = "managed-reader") { "Reader · Input Monitoring" } else { "Capture · Input Monitoring" },
-                requirement(access(capture), "Allowed", "Not allowed", "Not determined"),
-                if status.next_action == Some(SetupAction::RequestReaderInput) && !status::stopped(status) {
-                    Some(self.step_button(
-                        "request-reader-input",
-                        status::NextStep {
-                            label: "Request reader access",
-                            step: status::Step::Run(ConnectionCommand::RequestReaderInput),
-                        },
-                        true,
-                        cx,
-                    ).into_any_element())
-                } else {
-                    (capture == Access::Denied)
-                        .then(|| settings("open-capture-input", "input", cx).into_any_element())
-                },
-            ))
+            .children(permissions::Grant::ALL.map(|kind| self.permission_row(kind, status, capture, cx)))
             .when(cfg!(feature = "managed-reader"), |d| d.child(row(
                 "Background service",
                 requirement(
@@ -374,17 +327,6 @@ impl StudioApp {
                     .into_any_element()
                 }),
             ))
-            .child(row(
-                "Bluetooth discovery",
-                requirement(
-                    access(p.bluetooth),
-                    "Allowed",
-                    "Not allowed · paired remotes still work",
-                    "Asked only when searching for a new remote",
-                ),
-                (p.bluetooth == Access::Denied)
-                    .then(|| settings("open-bluetooth-privacy", "bluetooth", cx).into_any_element()),
-            ))
             .child(
                 div()
                     .pt_2()
@@ -392,7 +334,7 @@ impl StudioApp {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(caption(if cfg!(feature = "managed-reader") { "macOS decides which app needs Input Monitoring. If its entry is missing, use + to add the exact ACA or bundled ACA Reader shown in Finder. macOS may ask you to quit and reopen the app." } else { "Missing from a list in Settings? Add it with + from the app folder." }))
+                    .child(caption(if cfg!(feature = "managed-reader") { "If ACA stays Not allowed after you switched it on, choose Reopen ACA: macOS applies Input Monitoring to ACA when it starts." } else { "Missing from a list in Settings? Add it with + from the app folder." }))
                     .when(cfg!(feature = "managed-reader"), |d| d.child(
                         Button::new("show-internal-reader").label("Show reader").small().ghost()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -441,6 +383,117 @@ impl StudioApp {
                             })),
                     ),
             )
+    }
+
+    /// One permission: who needs it, why, its live state and how to grant it.
+    fn permission_row(
+        &self,
+        kind: permissions::Grant,
+        status: &ConnectionStatus,
+        capture: Access,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use permissions::Grant;
+        let met = kind.met(status.permissions, capture);
+        let (yes, no, unknown) = match kind {
+            Grant::ReaderInput if !status.capture_authenticated => {
+                ("Allowed", "Not allowed", "Checked once ACA is enabled")
+            }
+            Grant::ReaderInput => ("Allowed", "Not allowed · rechecking", "Not requested yet"),
+            Grant::AppBluetooth => ("Allowed", "Not allowed", "Asked when pairing"),
+            _ => ("Allowed", "Not allowed", "Not requested yet"),
+        };
+        let action: Option<AnyElement> =
+            if met == Some(true) {
+                None
+            } else if kind == Grant::ReaderInput {
+                (status.capture_authenticated && !status::stopped(status)).then(|| {
+                    let request = capture == Access::Unknown;
+                    Button::new("grant-reader-input")
+                        .label(if request {
+                            "Request access"
+                        } else {
+                            "Grant…"
+                        })
+                        .small()
+                        .primary()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            let result = if request {
+                                this.studio
+                                    .connection_command(ConnectionCommand::RequestReaderInput)
+                            } else {
+                                this.studio.grant(Grant::ReaderInput)
+                            };
+                            this.report("connection", result);
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                })
+            } else if kind == Grant::AppBluetooth && met.is_none() {
+                None
+            } else {
+                let id: &'static str = match kind {
+                    Grant::AppInput => "grant-aca-input",
+                    Grant::AppAccessibility => "grant-aca-accessibility",
+                    _ => "grant-aca-bluetooth",
+                };
+                Some(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(Button::new(id).label("Grant…").small().primary().on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                let result = this.studio.grant(kind);
+                                this.report("connection", result);
+                                cx.notify();
+                            }),
+                        ))
+                        .when(kind == Grant::AppInput && met == Some(false), |d| {
+                            d.child(
+                                Button::new("reopen-aca")
+                                    .label("Reopen ACA")
+                                    .small()
+                                    .ghost()
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        match super::reopen_app() {
+                                            Ok(()) => cx.quit(),
+                                            Err(e) => this.report("connection", Err(e)),
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .into_any_element(),
+                )
+            };
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .min_h(px(40.))
+            .text_size(px(13.))
+            .child(
+                div()
+                    .w(px(320.))
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .child(div().text_color(rgb(TEXT)).child(kind.title()))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(MUTED))
+                            .child(kind.purpose()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(requirement(met, yes, no, unknown)),
+            )
+            .when_some(action, |d, a| d.child(a))
+            .into_any_element()
     }
 
     fn render_configuration_card(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

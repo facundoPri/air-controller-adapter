@@ -237,7 +237,7 @@ pub fn listen(
                 None
             }
         };
-        let mut helper_available = (false, crate::permissions::Access::Unknown);
+        let mut helper_available = ReaderState::default();
         while !stop.load(Ordering::Relaxed) {
             #[cfg(target_os = "macos")]
             service_tick(
@@ -403,10 +403,26 @@ pub fn listen(
     })
 }
 
+/// How long to wait before restarting a reader that reports missing Input
+/// Monitoring: 5 s after a request, backing off to once a minute.
+fn recheck_delay(rechecks: u32) -> Duration {
+    Duration::from_secs((5u64 << rechecks.min(4)).min(60))
+}
+
+/// What the app last told the UI about the reader, plus recheck timing.
+#[derive(Default)]
+struct ReaderState {
+    available: bool,
+    access: crate::permissions::Access,
+    rechecked: Option<Instant>,
+    rechecks: u32,
+    reconnecting: Option<Instant>,
+}
+
 #[cfg(target_os = "macos")]
 fn service_tick(
     broker: &mut Option<crate::capture::Broker>,
-    available: &mut (bool, crate::permissions::Access),
+    available: &mut ReaderState,
     tx: &Events,
     stop: &AtomicBool,
     reader_permission_request: &AtomicBool,
@@ -415,6 +431,38 @@ fn service_tick(
         return;
     }
     if let Some(broker) = broker {
+        // macOS keeps telling a running reader that Input Monitoring is
+        // missing after it was allowed. While it says so, start a fresh
+        // reader every few seconds; the old one exits after its session.
+        if reader_permission_request.load(Ordering::Acquire) {
+            // The person just asked for reader access: recheck at full pace.
+            available.rechecks = 0;
+        }
+        if cfg!(feature = "managed-reader")
+            && broker.available()
+            && broker.input_access == crate::permissions::Access::Denied
+            && available
+                .rechecked
+                .is_none_or(|t| t.elapsed() >= recheck_delay(available.rechecks))
+        {
+            available.rechecks = available.rechecks.saturating_add(1);
+            available.rechecked = Some(std::time::Instant::now());
+            available.reconnecting = Some(std::time::Instant::now());
+            broker.reconnect();
+        }
+        // Give the old reader a moment to exit before connecting again; retry
+        // within the quiet window if it still owned the session.
+        let in_recheck = available
+            .reconnecting
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(4));
+        if in_recheck
+            && !broker.available()
+            && available
+                .reconnecting
+                .is_some_and(|t| t.elapsed() >= Duration::from_millis(600))
+        {
+            broker.rearm();
+        }
         let result = broker.poll_status().and_then(|()| {
             if broker.available()
                 && !stop.load(Ordering::Acquire)
@@ -426,15 +474,35 @@ fn service_tick(
         });
         if let Err(e) = result {
             broker.disconnect();
-            let _ = tx.try_send(Event::Log(format!("Capture service: {e}")));
+            if !in_recheck {
+                let _ = tx.try_send(Event::Log(format!("Capture service: {e}")));
+            }
         }
         let now = broker.available();
-        if now != available.0 {
-            available.0 = now;
+        if now {
+            available.reconnecting = None;
+        }
+        // A planned recheck stays quiet unless the new reader does not answer.
+        let quiet = !now
+            && available
+                .reconnecting
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(4));
+        if quiet {
+            return;
+        }
+        if available.reconnecting.take().is_some() && !now {
+            // The fresh reader did not answer; allow the normal retry path.
+            let _ = tx.try_send(Event::Log(
+                "Reader did not restart for the Input Monitoring recheck. Choose Retry reader."
+                    .into(),
+            ));
+        }
+        if now != available.available {
+            available.available = now;
             let _ = tx.try_send(Event::CaptureService(now));
         }
-        if broker.input_access != available.1 {
-            available.1 = broker.input_access;
+        if broker.input_access != available.access {
+            available.access = broker.input_access;
             let _ = tx.try_send(Event::CapturePermission(broker.input_access));
         }
     }
@@ -884,7 +952,7 @@ mod tests {
         peer.set_read_timeout(Some(Duration::from_millis(20)))
             .unwrap();
         let mut broker = Some(broker);
-        let mut available = (false, crate::permissions::Access::Unknown);
+        let mut available = ReaderState::default();
         let (tx, rx) = std::sync::mpsc::sync_channel(32);
         let events = Events::new(tx, EventSource::Reader, 7);
         let stop = AtomicBool::new(false);
@@ -925,7 +993,8 @@ mod tests {
         assert!(!request.load(Ordering::Acquire));
         peer.write_all(&[16, 1, 0, 0]).unwrap();
         service_tick(&mut broker, &mut available, &events, &stop, &request);
-        assert_eq!(available, (true, crate::permissions::Access::Granted));
+        assert!(available.available);
+        assert_eq!(available.access, crate::permissions::Access::Granted);
         assert!(rx.try_iter().any(|event| matches!(event,
             Event::Scoped { generation: 7, event, .. }
             if matches!(*event, Event::CapturePermission(crate::permissions::Access::Granted))
@@ -936,6 +1005,34 @@ mod tests {
         stop.store(true, Ordering::Release);
         service_tick(&mut broker, &mut available, &events, &stop, &request);
         assert_eq!(next_command(&mut peer), None);
+    }
+    #[test]
+    fn reader_recheck_backs_off_to_once_a_minute() {
+        let delays: Vec<u64> = (0..7).map(|n| recheck_delay(n).as_secs()).collect();
+        assert_eq!(delays, [5, 10, 20, 40, 60, 60, 60]);
+    }
+    #[cfg(all(target_os = "macos", feature = "managed-reader"))]
+    #[test]
+    fn denied_reader_is_restarted_quietly_to_recheck_input_monitoring() {
+        use std::io::Write;
+        let (broker, mut peer) = crate::capture::Broker::test_channel();
+        let mut broker = Some(broker);
+        let mut available = ReaderState::default();
+        let (tx, rx) = std::sync::mpsc::sync_channel(32);
+        let events = Events::new(tx, EventSource::Reader, 3);
+        let (stop, request) = (AtomicBool::new(false), AtomicBool::new(false));
+        peer.write_all(&[14, 2, 0, 2, 1]).unwrap();
+        service_tick(&mut broker, &mut available, &events, &stop, &request);
+        assert!(available.available);
+        assert_eq!(available.access, crate::permissions::Access::Denied);
+        let _ = rx.try_iter().count();
+        // The next tick drops the reader so a fresh process asks macOS again,
+        // without telling the UI that the reader went away.
+        service_tick(&mut broker, &mut available, &events, &stop, &request);
+        assert!(!broker.as_ref().unwrap().available());
+        assert!(available.reconnecting.is_some());
+        assert!(available.available);
+        assert_eq!(rx.try_iter().count(), 0);
     }
     #[test]
     fn cancel_interrupts_an_unresponsive_discovery_operation_and_joins_worker() {

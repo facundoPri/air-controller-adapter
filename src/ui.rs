@@ -849,3 +849,24 @@ fn fingerprint(s: &Studio) -> u64 {
     s.last_action_result.hash(&mut h);
     h.finish()
 }
+
+/// Start a new copy of ACA a moment after this one quits. macOS applies a new
+/// Input Monitoring grant to ACA only when it starts.
+fn reopen_app() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let bundle = ready_for_air::permissions::app_bundle(&exe)
+        .ok_or("Reopen works from ACA.app. Quit and start ACA again.")?;
+    std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open \"$0\"",
+        ])
+        .arg(bundle)
+        .arg(std::process::id().to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ready_for_air::launch_log::write("reopen requested for Input Monitoring"))
+        .map_err(|e| e.to_string())
+}

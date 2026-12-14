@@ -41,9 +41,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>dev.facundo.ReadyForAirStudio</string>
 <key>CFBundleName</key><string>ACA</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>7</string>
+<key>CFBundleVersion</key><string>8</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>ACAReleaseVersion</key><string>0.1.0-preview.5</string>
+<key>ACAReleaseVersion</key><string>0.1.0-preview.6</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -60,7 +60,7 @@ cat > "$READER/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>dev.facundo.ReadyForAirCapture</string>
 <key>CFBundleName</key><string>ACA Reader</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>7</string>
+<key>CFBundleVersion</key><string>8</string>
 <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
@@ -73,6 +73,7 @@ cat > "$APP/Contents/Library/LaunchDaemons/dev.facundo.ReadyForAirCapture.plist"
 <key>ProgramArguments</key><array><string>ReadyForAirCapture</string><string>--service</string></array>
 <key>MachServices</key><dict><key>dev.facundo.ReadyForAirCapture</key><true/></dict>
 <key>ProcessType</key><string>Interactive</string>
+<key>ThrottleInterval</key><integer>1</integer>
 </dict></plist>
 PLIST
 for bundle in "$READER" "$APP"; do

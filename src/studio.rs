@@ -193,6 +193,23 @@ pub enum Action {
         steps: Vec<Action>,
     },
 }
+impl Action {
+    /// Variant name only: diagnostics never record shortcuts, scripts or commands.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Disabled => "disabled",
+            Self::Shortcut { .. } => "shortcut",
+            Self::System { .. } => "system",
+            #[cfg(feature = "virtual-keyboard")]
+            Self::Keyboard { .. } => "keyboard",
+            Self::Scroll { .. } => "scroll",
+            Self::AppleScript { .. } => "applescript",
+            Self::Shell { .. } => "shell",
+            Self::Macro { .. } => "macro",
+        }
+    }
+}
 // Empty struct variants reject unexpected fields; serde's internally tagged
 // unit variants otherwise accept and silently discard them.
 impl<'de> Deserialize<'de> for Action {
@@ -720,6 +737,14 @@ pub struct Studio {
     /// Relative HID movement for the current UI poll, independent of log sampling.
     view_motion: (i32, i32),
     learn_started: Option<Instant>,
+    /// Reports seen since the current identification began: keyboard, mouse, consumer, other.
+    learn_reports: [u32; 4],
+    /// Report IDs already noted in ACA.log for this reader, by path (true = background reader).
+    seen_reports: std::collections::BTreeSet<(bool, u8)>,
+    /// Permission the floating Settings helper is showing, closed once allowed.
+    pub permission_guide: Option<crate::permissions::Grant>,
+    /// Last permission state written to ACA.log.
+    logged_permissions: Option<(crate::permissions::Snapshot, crate::permissions::Access)>,
     config_error: bool,
     disk_config: Option<Vec<u8>>,
     instance: Option<crate::instance::Server>,
@@ -845,6 +870,10 @@ impl Studio {
             last_mouse: None,
             view_motion: (0, 0),
             learn_started: None,
+            learn_reports: [0; 4],
+            seen_reports: Default::default(),
+            permission_guide: None,
+            logged_permissions: None,
             config_error: false,
             disk_config: None,
             instance: None,
@@ -880,6 +909,26 @@ impl Studio {
     }
     pub fn config_path(&self) -> PathBuf {
         self.root.join("config.json")
+    }
+    /// One line in ~/Library/Logs/ACA/ACA.log for a remote tester. Only a
+    /// running app writes there; tests and offline sessions do not.
+    fn diagnostic(&self, line: &str) {
+        if self.io_enabled {
+            crate::launch_log::write(line);
+        }
+    }
+    /// Every permission ACA depends on, by the process that holds it.
+    pub fn permission_summary(&self) -> String {
+        let p = self.permission_snapshot;
+        format!(
+            "aca_input={:?} aca_accessibility={} aca_bluetooth={:?} reader_service={} reader_input={:?} reader_verified={}",
+            p.input,
+            p.accessibility,
+            p.bluetooth,
+            self.capture_service,
+            self.capture_access,
+            self.capture_verified
+        )
     }
     fn log(&mut self, category: &str, message: impl Into<String>) {
         let message = message.into();
@@ -1315,7 +1364,11 @@ impl Studio {
                 }
                 self.reader_permission_request
                     .store(true, Ordering::Release);
-                Ok("Requesting Input Monitoring for the ACA reader.".into())
+                // macOS adds the reader to the list; the helper shows which entry.
+                if self.io_enabled {
+                    let _ = self.grant(crate::permissions::Grant::ReaderInput);
+                }
+                Ok("Asked macOS to list ACA Reader in Input Monitoring. Switch it on; this status updates by itself.".into())
             }
             ConnectionCommand::ResolveSetup => match self.connection_status().next_action {
                 Some(SetupAction::EnableService) => {
@@ -1325,17 +1378,18 @@ impl Studio {
                     crate::service::open_settings();
                     Ok("Approve ACA in Login Items & Extensions, then retry the reader.".into())
                 }
-                Some(SetupAction::StudioInput | SetupAction::CaptureInput) => {
-                    crate::permissions::open_settings("input")
+                Some(SetupAction::StudioInput) => self.grant(crate::permissions::Grant::AppInput),
+                Some(SetupAction::CaptureInput) => {
+                    self.grant(crate::permissions::Grant::ReaderInput)
                 }
                 Some(SetupAction::RequestReaderInput) => {
                     self.connection_command(ConnectionCommand::RequestReaderInput)
                 }
                 Some(SetupAction::Accessibility) => {
-                    crate::permissions::open_settings("accessibility")
+                    self.grant(crate::permissions::Grant::AppAccessibility)
                 }
                 Some(SetupAction::BluetoothPermission) => {
-                    crate::permissions::open_settings("bluetooth")
+                    self.grant(crate::permissions::Grant::AppBluetooth)
                 }
                 Some(SetupAction::DiscoverRemote) => {
                     self.connection_command(ConnectionCommand::DiscoverRemote)
@@ -1355,6 +1409,24 @@ impl Studio {
                 None => Ok(self.connection_status().reason),
             },
         }
+    }
+    /// Walk the person through one permission. Explicit only, never from polling.
+    pub fn grant(&mut self, kind: crate::permissions::Grant) -> Result<String, String> {
+        if !self.io_enabled {
+            return Err("Runtime I/O is disabled for this session.".into());
+        }
+        let result = crate::permissions::grant(kind);
+        self.permission_guide = result.is_ok().then_some(kind);
+        if kind == crate::permissions::Grant::ReaderInput && self.capture_service {
+            // Also restarts the reader recheck at its fastest pace.
+            self.reader_permission_request
+                .store(true, Ordering::Release);
+        }
+        self.diagnostic(&format!(
+            "grant {kind:?} result={result:?} {}",
+            self.permission_summary()
+        ));
+        result
     }
     pub fn start_listening(&mut self) {
         if !self.io_enabled
@@ -1426,6 +1498,13 @@ impl Studio {
         }
         self.learning = Some((button, profile));
         self.learn_started = Some(Instant::now());
+        self.learn_reports = [0; 4];
+        self.diagnostic(&format!(
+            "learn start button={} profile={} {}",
+            button.label(),
+            profile.label(),
+            self.permission_summary()
+        ));
         self.log(
             "learn",
             format!("Press {} once · {}", button.label(), profile.label()),
@@ -1645,13 +1724,13 @@ impl Studio {
         } else if !self.permission_snapshot.input.allowed() {
             (
                 Readiness::NeedsSetup,
-                "Enable Input Monitoring for ACA.".into(),
+                "Switch on ACA in Input Monitoring so it can see every remote button.".into(),
                 Some(SetupAction::StudioInput),
             )
         } else if !self.permission_snapshot.accessibility {
             (
                 Readiness::NeedsSetup,
-                "Enable Accessibility for ACA.".into(),
+                "Switch on ACA in Accessibility so it can perform actions and type.".into(),
                 Some(SetupAction::Accessibility),
             )
         } else if cfg!(feature = "managed-reader") && self.session_end.is_some() {
@@ -1683,7 +1762,8 @@ impl Studio {
                 if self.capture_access == crate::permissions::Access::Unknown {
                     "Request Input Monitoring for the ACA reader. macOS has not determined its permission yet.".into()
                 } else if cfg!(feature = "managed-reader") {
-                    "Allow the ACA reader in Input Monitoring. macOS determines which entry requires permission.".into()
+                    "Switch on ACA Reader in Input Monitoring. ACA rechecks it every few seconds."
+                        .into()
                 } else {
                     "Enable Input Monitoring for ACA Capture.".into()
                 },
@@ -1895,6 +1975,24 @@ impl Studio {
             self.log("mode", m.label());
         }
     }
+    /// Close the Settings helper once its permission is allowed and record
+    /// every permission change for remote diagnosis.
+    fn track_permissions(&mut self) {
+        let now = (self.permission_snapshot, self.capture_access);
+        if self.logged_permissions != Some(now) {
+            self.logged_permissions = Some(now);
+            self.diagnostic(&format!("permissions {}", self.permission_summary()));
+        }
+        if let Some(kind) = self.permission_guide {
+            if kind.met(self.permission_snapshot, self.capture_access) == Some(true) {
+                self.permission_guide = None;
+                if self.io_enabled {
+                    crate::permissions::close_guide();
+                }
+                self.log("permissions", format!("{} allowed.", kind.title()));
+            }
+        }
+    }
     pub fn poll(&mut self) {
         self.poll_with_access(crate::permissions::Snapshot::observe());
     }
@@ -1913,6 +2011,7 @@ impl Studio {
     fn poll_with_access(&mut self, access: crate::permissions::Snapshot) {
         self.poll_cleanup();
         self.permission_snapshot = access;
+        self.track_permissions();
         let trusted = access.accessibility;
         self.view_motion = (0, 0);
         if let Some(end) = if self.io_enabled {
@@ -1939,8 +2038,16 @@ impl Studio {
             .is_some_and(|s| s.elapsed() > Duration::from_secs(15))
         {
             self.cancel_learning();
-            let message =
-                "No recognizable button press received; mapping was not changed".to_string();
+            let [keyboard, mouse, consumer, other] = self.learn_reports;
+            self.diagnostic(&format!(
+                "learn timeout reports keyboard={keyboard} mouse={mouse} consumer={consumer} other={other} {}",
+                self.permission_summary()
+            ));
+            let message = if mouse > 0 && keyboard + consumer == 0 {
+                "Only pointer reports arrived, so ACA cannot see this button. Check that ACA is on in Input Monitoring (Connection → Permissions), then quit and reopen ACA. Mapping was not changed.".to_string()
+            } else {
+                "No recognizable button press received; mapping was not changed".to_string()
+            };
             self.learn_result = Some(Err(message.clone()));
             self.log("learn", message);
         }
@@ -2056,6 +2163,12 @@ impl Studio {
                     self.listening = true;
                     self.native_active = exclusive;
                     self.capture_verified = false;
+                    self.seen_reports.clear();
+                    self.diagnostic(&format!(
+                        "hid ready via={} {}",
+                        if exclusive { "reader" } else { "ACA" },
+                        self.permission_summary()
+                    ));
                     self.presses = Presses::default();
                     self.mouse_buttons = 0;
                     self.last_mouse = None;
@@ -2114,8 +2227,20 @@ impl Studio {
                         let session = keyboard_generation;
                         #[cfg(not(feature = "virtual-keyboard"))]
                         let session = None;
+                        self.diagnostic(&format!(
+                            "button {} profile={} action={}",
+                            button.label(),
+                            profile.label(),
+                            self.action(button, profile).kind()
+                        ));
                         self.dispatch_session(button, profile, at, session);
                     } else {
+                        self.diagnostic(&format!(
+                            "button {} discarded actions_enabled={} learning={}",
+                            button.label(),
+                            self.actions_enabled,
+                            self.learning.is_some()
+                        ));
                         self.log("routing", format!("{} · {}: button press discarded (remote paused, learning, or outdated configuration)", button.label(), profile.label()));
                     }
                 }
@@ -2166,6 +2291,25 @@ impl Studio {
         }
         self.packet_count += 1;
         self.last_packet = crate::model::hex(bytes);
+        let kind = match crate::report::decode(bytes) {
+            Some(crate::report::Report::Keyboard { .. }) => 0,
+            Some(crate::report::Report::Mouse { .. }) => 1,
+            Some(crate::report::Report::Consumer(_)) => 2,
+            None => 3,
+        };
+        if self.learning.is_some() {
+            self.learn_reports[kind] = self.learn_reports[kind].saturating_add(1);
+        }
+        // One line per report ID and path tells which buttons reach ACA at all.
+        let id = bytes.first().copied().unwrap_or_default();
+        if self.seen_reports.insert((self.native_active, id)) {
+            self.diagnostic(&format!(
+                "first report id={id} kind={} len={} via={}",
+                ["keyboard", "mouse", "consumer", "unrecognized"][kind],
+                bytes.len(),
+                if self.native_active { "reader" } else { "ACA" }
+            ));
+        }
         self.connected = true;
         // Bound stored traffic and avoid formatting every mouse packet into a growing log.
         if bytes.first() != Some(&2) || self.packet_count % 20 == 0 {
