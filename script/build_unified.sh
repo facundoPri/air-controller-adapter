@@ -20,6 +20,15 @@ if [ -e "$DIST/ACA.app" ]; then
     echo 'A candidate already exists. Remove its service and move the previous candidate aside before rebuilding to this path.' >&2
     exit 1
 fi
+# The release version is the package version; Sparkle compares CFBundleVersion.
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+BUNDLE_VERSION=$(sh script/bundle_version.sh "$VERSION")
+# Updates: the public feed and the EdDSA key that signs every update and the
+# feed (script/publish_release.sh). Not secrets. QA builds may point at a test
+# feed and key; publish_release.sh refuses an app built with either override.
+FEED_URL="${ACA_FEED_URL:-https://raw.githubusercontent.com/facundoPri/air-controller-adapter/appcast/appcast.xml}"
+PUBLIC_ED_KEY="${ACA_SPARKLE_PUBLIC_KEY:-ZM5Ce2czc8cA1455JWkN4741Qpq52Db9RnNz9S4kxzA=}"
+SPARKLE=$(sh script/sparkle.sh)
 FEATURE=managed-reader
 if [ "${ACA_NATIVE_PROBE:-0}" = 1 ]; then FEATURE=service-probe; fi
 FEATURES="$FEATURE"
@@ -29,8 +38,14 @@ mkdir -p "$DIST"
 STAGE=$(mktemp -d "$DIST/.aca-build.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT HUP INT TERM
 APP="$STAGE/ACA.app"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Library/LaunchDaemons"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Library/LaunchDaemons" "$APP/Contents/Frameworks"
 cp "target/$TARGET/ready-for-air" "$APP/Contents/MacOS/ReadyForAirStudio"
+# ditto keeps the framework's symlinks. ACA is not sandboxed, so Sparkle's XPC
+# services are not needed; the rest is signed with ACA's identity below, as
+# the hardened runtime only loads code from the same team.
+ditto "$SPARKLE/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
+rm -rf "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices" \
+    "$APP/Contents/Frameworks/Sparkle.framework/XPCServices"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -39,9 +54,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>dev.facundo.ReadyForAirStudio</string>
 <key>CFBundleName</key><string>ACA</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>10</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>ACAReleaseVersion</key><string>0.1.0-preview.8</string>
+<key>CFBundleVersion</key><string>$BUNDLE_VERSION</string>
+<key>CFBundleShortVersionString</key><string>$VERSION</string>
+<key>ACAReleaseVersion</key><string>$VERSION</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -49,6 +64,16 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>NSBluetoothPeripheralUsageDescription</key><string>Discover and connect your Motorola Ready For Air Remote.</string>
 <key>NSAppleEventsUsageDescription</key><string>Run the actions and AppleScripts you assigned to buttons.</string>
 <key>ACAReaderBuild</key><string>$ACA_BUILD_ID</string>
+<key>ACASourceCommit</key><string>$(git rev-parse HEAD)</string>
+<key>SUFeedURL</key><string>$FEED_URL</string>
+<key>SUPublicEDKey</key><string>$PUBLIC_ED_KEY</string>
+<key>SUEnableAutomaticChecks</key><false/>
+<key>SUAllowsAutomaticUpdates</key><false/>
+<key>SUAutomaticallyUpdate</key><false/>
+<key>SUEnableSystemProfiling</key><false/>
+<key>SUVerifyUpdateBeforeExtraction</key><true/>
+<key>SURequireSignedFeed</key><true/>
+<key>SUSignedFeedFailureExpirationInterval</key><integer>0</integer>
 </dict></plist>
 PLIST
 # The background reader is ACA's own executable, so macOS sees one app with
@@ -77,6 +102,11 @@ cat > "$APP/Contents/Library/LaunchDaemons/dev.facundo.ReadyForAirCapture.plist"
 <key>ProgramArguments</key><array><string>ReadyForAirStudio</string><string>--retired-service</string></array>
 </dict></plist>
 PLIST
+plutil -lint "$APP/Contents/Info.plist" >/dev/null
+# Inside out, as Sparkle documents for re-signing; never --deep.
+for CODE in Versions/B/Autoupdate Versions/B/Updater.app ""; do
+    codesign --force --options runtime "$TIMESTAMP" --sign "$IDENTITY" "$APP/Contents/Frameworks/Sparkle.framework/$CODE"
+done
 codesign --force --options runtime "$TIMESTAMP" --sign "$IDENTITY" "$APP"
 codesign --verify --strict "$APP"
 codesign --verify --deep --strict "$APP"
@@ -89,7 +119,9 @@ codesign --verify --deep --strict "$APP"
     else
         printf 'Tracked source state: modified\n'
     fi
+    printf 'Version: %s (bundle %s)\n' "$VERSION" "$BUNDLE_VERSION"
     printf 'Variant: %s\nKeyboard feature: %s\n' "$FEATURE" "${ACA_VIRTUAL_KEYBOARD:-0}"
+    printf 'Update feed: %s\n' "$FEED_URL"
     if [ "$IDENTITY" = - ]; then printf 'Signing: ad-hoc development only; service disabled\n'; else printf 'Signing: local certificate; notarization not established\n'; fi
     cat "$STAGE/SERVICE.txt"
 } > "$STAGE/BUILD.txt"

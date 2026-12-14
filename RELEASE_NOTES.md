@@ -12,6 +12,7 @@ ACA and its background reader are now one app. There is no separate ACA Reader a
 
   Your configuration, mappings and ACA's own permissions are kept. If the old service cannot be removed, setup shows **Remove old reader** to try again.
 - **A reader left from a previous build restarts itself.** After an in-place update the old background process stays loaded; it now exits when the new ACA connects, and macOS starts the new one.
+- **Check for Updates…** in the ACA menu. ACA updates itself in place from the next version on, only when you ask: nothing is checked in the background. See README "Updates".
 - **Connection** no longer has **Show reader**: there is no separate reader app to show.
 
 ## Install

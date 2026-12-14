@@ -1,7 +1,14 @@
 mod ui;
 use gpui_kit::*;
 use std::path::PathBuf;
-gpui_kit::actions!(ready_air, [Quit]);
+gpui_kit::actions!(ready_air, [Quit, CheckForUpdates]);
+
+// native/updater.m: Sparkle, loaded only when the user checks for updates.
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn aca_updater_available() -> bool;
+    fn aca_updater_check();
+}
 
 fn main() {
     let mut root = if cfg!(target_os = "macos") {
@@ -128,6 +135,15 @@ fn main() {
             ui::install_theme(cx);
             cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
             cx.on_action(|_: &Quit, cx| cx.quit());
+            let mut items = Vec::new();
+            #[cfg(target_os = "macos")]
+            if unsafe { aca_updater_available() } {
+                cx.on_action(|_: &CheckForUpdates, _| unsafe { aca_updater_check() });
+                items.push(MenuItem::action("Check for Updates…", CheckForUpdates));
+                items.push(MenuItem::separator());
+            }
+            items.push(MenuItem::action("Quit ACA", Quit));
+            cx.set_menus([Menu::new("ACA").items(items)]);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
