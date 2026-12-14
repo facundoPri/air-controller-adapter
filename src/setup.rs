@@ -2,9 +2,11 @@
 //! one button per step. Pure, so every state is testable; `Studio` gathers
 //! the facts and performs the actions.
 //!
-//! Order: run ACA from Applications, enable ACA's background service, Input
-//! Monitoring for ACA and ACA Reader together, then Accessibility. A step
-//! that is already satisfied is never shown, so nothing is asked twice.
+//! Order: run ACA from Applications, enable ACA's background reader (removing
+//! the separate reader of earlier versions first), Input Monitoring, then
+//! Accessibility. ACA and its background reader are one app with one
+//! Input Monitoring switch. A step that is already satisfied is never shown,
+//! so nothing is asked twice.
 use crate::{permissions::Access, service::Status};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -28,6 +30,8 @@ pub enum Action {
     ReopenAca,
     RestartReader,
     OpenAccessibility,
+    /// Remove the separate ACA Reader service left by preview.4 to preview.7.
+    RemoveOldReader,
 }
 impl Action {
     pub fn label(self) -> &'static str {
@@ -37,10 +41,23 @@ impl Action {
             Self::OpenLoginItems => "Open Login Items",
             Self::OpenInputMonitoring => "Open Input Monitoring",
             Self::ReopenAca => "Reopen ACA",
-            Self::RestartReader => "Restart ACA Reader",
+            Self::RestartReader => "Restart background reader",
             Self::OpenAccessibility => "Open Accessibility",
+            Self::RemoveOldReader => "Remove old reader",
         }
     }
+}
+
+/// The separate ACA Reader service of preview.4 to preview.7.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Legacy {
+    /// Not registered (or never was).
+    #[default]
+    Gone,
+    /// Found registered; removal is running.
+    Removing,
+    /// Removal failed with this message.
+    Failed(String),
 }
 
 /// What ACA knows right now. `asked_*` are explicit clicks in this run.
@@ -62,9 +79,12 @@ pub struct Facts {
     pub reader_silent: bool,
     pub reader_input: Access,
     pub asked_input: bool,
+    pub legacy: Legacy,
+    /// This Mac ran the two-app version (preview.4 to preview.7) before.
+    pub upgraded: bool,
 }
 
-/// One app's line inside a step, e.g. "ACA Reader · Allowed".
+/// One line inside a step, e.g. "Background reader · Allowed".
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Item {
     pub name: &'static str,
@@ -105,7 +125,7 @@ fn steps(f: &Facts) -> Vec<Step> {
 fn done(step: Step, f: &Facts) -> bool {
     match step {
         Step::MoveToApplications => !f.translocated,
-        Step::EnableService => f.service == Some(Status::Enabled),
+        Step::EnableService => f.service == Some(Status::Enabled) && f.legacy == Legacy::Gone,
         Step::InputMonitoring => f.input.allowed() && (!f.managed || f.reader_input.allowed()),
         Step::Accessibility => f.accessibility,
     }
@@ -140,8 +160,31 @@ pub fn guide(f: &Facts) -> Option<Guide> {
             false,
         ),
         Step::EnableService => {
-            let purpose = "Starts ACA Reader, the part of ACA that reads the remote's buttons in the background.";
+            let purpose = if f.upgraded {
+                "ACA now reads the remote's buttons in the background by itself, without a separate ACA Reader. macOS asks to approve this once more."
+            } else {
+                "Starts ACA's background reader, which reads the remote's buttons while you use other apps."
+            };
             match f.service {
+                _ if f.legacy == Legacy::Removing => base(
+                    "Enable ACA",
+                    purpose,
+                    "Removing the previous ACA Reader service…".into(),
+                    None,
+                    true,
+                ),
+                _ if matches!(f.legacy, Legacy::Failed(_)) => base(
+                    "Enable ACA",
+                    purpose,
+                    match &f.legacy {
+                        Legacy::Failed(error) => format!(
+                            "The previous ACA Reader service could not be removed: {error} Try again; your settings are kept."
+                        ),
+                        _ => unreachable!(),
+                    },
+                    Some(Action::RemoveOldReader),
+                    false,
+                ),
                 _ if f.service_busy => base(
                     "Enable ACA",
                     purpose,
@@ -194,7 +237,7 @@ fn input_monitoring(
     let aca = f.input.allowed();
     let reader = f.reader_input.allowed();
     let purpose = if f.managed {
-        "Lets ACA and ACA Reader see every button on the remote. They are two entries in the same list and both need it."
+        "Lets ACA see every button on the remote, also in the background. One switch covers ACA and its background reader."
     } else {
         "Lets ACA see every button on the remote."
     };
@@ -211,7 +254,7 @@ fn input_monitoring(
     }];
     if f.managed {
         items.push(Item {
-            name: "ACA Reader",
+            name: "Background reader",
             allowed: f.reader_up.then_some(reader),
             note: if !f.reader_up && f.reader_silent {
                 "Not answering"
@@ -219,17 +262,17 @@ fn input_monitoring(
                 "Starting…"
             } else if reader {
                 "Allowed"
-            } else if f.asked_input {
-                "Waiting for the switch…"
+            } else if aca {
+                "Picking up the switch…"
             } else {
-                "Not allowed yet"
+                "Uses the same switch"
             },
         });
     }
     let (status, action, busy) = if !aca && !f.asked_input {
         (
-            if f.managed {
-                "Switch on ACA and ACA Reader in the list, or drag both in from the small ACA window."
+            if f.upgraded {
+                "Switch on ACA in the list, or drag it in from the small ACA window. The old ACA Reader entry is no longer used."
             } else {
                 "Switch on ACA in the list, or drag it in from the small ACA window."
             }
@@ -245,23 +288,21 @@ fn input_monitoring(
         )
     } else if f.managed && !f.reader_up && f.reader_silent {
         (
-            "ACA Reader is not answering. Restart it; this keeps your settings.".into(),
+            "The background reader is not answering. Restart it; this keeps your settings.".into(),
             Some(Action::RestartReader),
             false,
         )
     } else if f.managed && !f.reader_up {
-        ("Starting ACA Reader…".into(), None, true)
-    } else if f.asked_input {
+        ("Starting the background reader…".into(), None, true)
+    } else {
+        // ACA's own process keeps its first answer until it restarts, while
+        // the reader restarts by itself and sees the switch as it is now. So
+        // a reader that still says no usually catches up within seconds, and
+        // otherwise means the switch was turned off again.
         (
-            "Switch on ACA Reader. ACA notices within a few seconds.".into(),
+            "The background reader is picking up ACA's switch. If ACA is off in Input Monitoring, switch it on; this updates by itself.".into(),
             Some(Action::OpenInputMonitoring),
             true,
-        )
-    } else {
-        (
-            "Switch on ACA Reader in the list, or drag it in from the small ACA window.".into(),
-            Some(Action::OpenInputMonitoring),
-            false,
         )
     };
     let mut guide = base(title, purpose, status, action, busy);
@@ -325,26 +366,69 @@ mod tests {
     }
 
     #[test]
-    fn input_monitoring_asks_for_both_apps_once() {
+    fn input_monitoring_is_one_switch_asked_once() {
         let mut f = fresh();
         f.service = Some(Status::Enabled);
         f.reader_up = true;
         let g = guide(&f).unwrap();
-        assert_eq!(g.items.len(), 2);
+        // ACA's switch plus the reader's view of that same switch.
+        assert_eq!(
+            g.items.iter().map(|i| i.name).collect::<Vec<_>>(),
+            ["ACA", "Background reader"]
+        );
         assert_eq!(g.action, Some(Action::OpenInputMonitoring));
         // After the click, ACA's own switch needs a restart, never a second request.
         f.asked_input = true;
         assert_eq!(guide(&f).unwrap().action, Some(Action::ReopenAca));
-        // After reopening ACA is allowed; the reader's switch is awaited.
+        // After reopening, the reader picks up the same switch by itself:
+        // nothing else is asked for.
         f.input = Access::Granted;
         let g = guide(&f).unwrap();
-        assert_eq!(g.action, Some(Action::OpenInputMonitoring));
         assert!(g.busy);
+        assert_eq!(g.items.len(), 2);
+        assert!(g.status.contains("ACA's switch"));
         // A restarting reader reads Unknown for a moment; still the same step.
         f.reader_input = Access::Unknown;
         assert_eq!(guide(&f).unwrap().step, Step::InputMonitoring);
         f.reader_input = Access::Granted;
         assert_eq!(current(&f), Some(Step::Accessibility));
+    }
+
+    #[test]
+    fn an_upgrade_removes_the_old_reader_before_anything_else() {
+        let mut f = fresh();
+        f.upgraded = true;
+        // The new service is already approved, yet the old one must go first.
+        f.service = Some(Status::Enabled);
+        f.legacy = Legacy::Removing;
+        let g = guide(&f).unwrap();
+        assert_eq!(
+            (g.step, g.action, g.busy),
+            (Step::EnableService, None, true)
+        );
+        f.legacy = Legacy::Failed("Operation not permitted".into());
+        let g = guide(&f).unwrap();
+        assert_eq!(g.action, Some(Action::RemoveOldReader));
+        assert!(g.status.contains("Operation not permitted"));
+        f.legacy = Legacy::Gone;
+        assert_eq!(current(&f), Some(Step::InputMonitoring));
+    }
+
+    #[test]
+    fn an_upgrade_explains_the_new_approval_and_keeps_granted_permissions() {
+        let mut f = fresh();
+        f.upgraded = true;
+        f.service = Some(Status::RequiresApproval);
+        // Permissions ACA already had carry over: only the approval is asked.
+        f.input = Access::Granted;
+        f.accessibility = true;
+        let g = guide(&f).unwrap();
+        assert_eq!(g.action, Some(Action::OpenLoginItems));
+        assert!(g.purpose.contains("once more"));
+        f.service = Some(Status::Enabled);
+        f.reader_up = true;
+        f.reader_input = Access::Granted;
+        assert_eq!(guide(&f), None);
     }
 
     #[test]

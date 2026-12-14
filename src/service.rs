@@ -395,3 +395,63 @@ impl CaptureLease {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod packaging_tests {
+    //! The reader is wired in three places that must agree: the build script
+    //! (its launchd plists), the native adapter (labels and protocol) and the
+    //! Rust constants. A mismatch only shows on a signed install, so check it here.
+    const BUILD: &str = include_str!("../script/build_unified.sh");
+    const NATIVE: &str = include_str!("../native/service.m");
+
+    fn plist<'a>(name: &str) -> &'a str {
+        let start = BUILD
+            .find(&format!("LaunchDaemons/{name}\" <<'PLIST'"))
+            .unwrap_or_else(|| panic!("{name} is not written by the build"));
+        let rest = &BUILD[start..];
+        &rest[..rest[1..].find("\nPLIST").unwrap()]
+    }
+
+    #[test]
+    fn the_native_protocol_matches_rust() {
+        assert!(NATIVE.contains(&format!(
+            "static const uint64_t ACAProtocol = {};",
+            super::PROTOCOL_VERSION
+        )));
+        assert!(!NATIVE.contains("\"protocol\", 3"));
+    }
+
+    #[test]
+    fn the_reader_is_acas_own_executable_under_the_new_label() {
+        let reader = plist("dev.facundo.ACA.Reader.plist");
+        assert!(reader.contains("<key>Label</key><string>dev.facundo.ACA.Reader</string>"));
+        assert!(
+            reader.contains(
+                "<key>BundleProgram</key><string>Contents/MacOS/ReadyForAirStudio</string>"
+            )
+        );
+        assert!(reader.contains("<string>--service</string>"));
+        assert!(reader.contains("<key>dev.facundo.ACA.Reader</key><true/>"));
+        assert!(NATIVE.contains("Plist = @\"dev.facundo.ACA.Reader.plist\""));
+        assert!(NATIVE.contains("Service = \"dev.facundo.ACA.Reader\""));
+        // Both ends require ACA's own signing identity.
+        assert!(NATIVE.contains("Identity = @\"dev.facundo.ReadyForAirStudio\""));
+        assert!(!NATIVE.contains("peer_requirement(@\"dev.facundo.ReadyForAirCapture\")"));
+        #[cfg(feature = "managed-reader")]
+        assert!(crate::session::READER_PLIST.ends_with("/dev.facundo.ACA.Reader.plist"));
+        // No separate helper bundle is built any more.
+        assert!(!BUILD.contains("Helpers/ACA Reader.app"));
+        assert!(!BUILD.contains("--bin ready-air-capture"));
+    }
+
+    #[test]
+    fn the_old_label_ships_only_to_be_removed() {
+        let old = plist("dev.facundo.ReadyForAirCapture.plist");
+        assert!(old.contains("<string>--retired-service</string>"));
+        // Nothing can reach it: no Mach service, never started at load.
+        assert!(!old.contains("MachServices"));
+        assert!(!old.contains("RunAtLoad"));
+        assert!(NATIVE.contains("LegacyPlist = @\"dev.facundo.ReadyForAirCapture.plist\""));
+        assert!(NATIVE.contains("int aca_legacy_service_unregister("));
+    }
+}
