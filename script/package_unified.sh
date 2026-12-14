@@ -19,6 +19,16 @@ RETIRED="$APP/Contents/Library/LaunchDaemons/dev.facundo.ReadyForAirCapture.plis
 plutil -lint "$RETIRED" >/dev/null
 [ "$(plutil -extract ProgramArguments.1 raw "$RETIRED")" = --retired-service ]
 if plutil -extract MachServices xml1 -o - "$RETIRED" >/dev/null 2>&1; then echo "Retired plist must not offer a Mach service" >&2; exit 1; fi
+# Updates only on request, with a signed feed and signed archives (Sparkle).
+PLIST="$APP/Contents/Info.plist"
+for KEY in SUEnableAutomaticChecks SUAllowsAutomaticUpdates SUAutomaticallyUpdate SUEnableSystemProfiling; do
+    [ "$(plutil -extract "$KEY" raw "$PLIST")" = false ] || { echo "$KEY must be false" >&2; exit 1; }
+done
+for KEY in SUVerifyUpdateBeforeExtraction SURequireSignedFeed; do
+    [ "$(plutil -extract "$KEY" raw "$PLIST")" = true ] || { echo "$KEY must be true" >&2; exit 1; }
+done
+[ -n "$(plutil -extract SUPublicEDKey raw "$PLIST")" ] && [ -L "$APP/Contents/Frameworks/Sparkle.framework/Sparkle" ] \
+    || { echo 'Sparkle.framework or SUPublicEDKey is missing' >&2; exit 1; }
 "$EXE" --verify-capture
 codesign --verify --deep --strict "$APP"
 STAGE=$(mktemp -d "${TMPDIR:-/tmp/}aca-unified-package.XXXXXX")
