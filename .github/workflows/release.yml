@@ -1,10 +1,8 @@
-# Build ACA.app on a tag push and publish a GitHub prerelease with generated notes.
-#
-#   git tag v0.1.0-preview.7 && git push origin v0.1.0-preview.7
-#
-# Any commit can be tagged (main or a PR branch head). The tag must match the
-# Cargo.toml version with a leading "v". Manual runs build the ZIP as a workflow
-# artifact without publishing a release.
+# Build ACA.app as a workflow artifact, on demand. It publishes nothing:
+# releases are built, signed and published on the maintainer's Mac with
+# script/publish_release.sh (README "Publish a release"), because the signing
+# certificate and Sparkle's update key are not in CI. A tag push no longer runs
+# this workflow, so publish_release.sh creating the tag does not race it.
 #
 # Signing is optional. Without the secrets below the app is ad-hoc signed: the
 # UI and offline mapping editor work, but macOS refuses to enable the managed
@@ -27,12 +25,10 @@
 name: Release
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -119,35 +115,3 @@ jobs:
           path: |
             ${{ steps.package.outputs.zip }}
             dist/SHA256SUMS.txt
-
-      - name: Publish prerelease
-        if: github.ref_type == 'tag'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-          ZIP: ${{ steps.package.outputs.zip }}
-        run: |
-          if [ "$HAS_SIGNING" = true ] && [ "$HAS_NOTARY" = true ]; then
-            signing="Signed with Developer ID and notarized by Apple."
-          elif [ "$HAS_SIGNING" = true ]; then
-            signing=$(cat <<'NOTE'
-          Signed with Apple Development, **not notarized**. macOS blocks the first launch on every Mac that has not opened this build:
-          1. Open ACA once and choose **Done** in "ACA Not Opened".
-          2. In **System Settings → Privacy & Security**, choose **Open Anyway** next to "ACA was blocked", then **Open Anyway** again.
-          3. Enter an administrator's password or use Touch ID. Until you do, ACA's Dock icon keeps bouncing and no window opens; the prompt may be behind System Settings.
-
-          If the window still does not open, send `~/Library/Logs/ACA/ACA.log` if it exists and the output of `spctl -a -vv /Applications/ACA.app`.
-          NOTE
-          )
-          else
-            signing="**Ad-hoc signed, not notarized.** Gatekeeper will block the first launch (System Settings → Privacy & Security → Open Anyway). The background reader cannot be enabled in this build, so it is only useful to preview the interface and edit mappings offline."
-          fi
-          {
-            echo "Apple Silicon only. Download \`$(basename "$ZIP")\` below; the source archives are not applications."
-            echo
-            echo "$signing"
-            echo
-            echo "See the [README](https://github.com/$GITHUB_REPOSITORY#install-and-connect) for installation and permissions."
-          } > "$RUNNER_TEMP/notes.md"
-          gh release create "$TAG" "$ZIP" dist/SHA256SUMS.txt \
-            --title "ACA $TAG" --prerelease --generate-notes --notes-file "$RUNNER_TEMP/notes.md"
