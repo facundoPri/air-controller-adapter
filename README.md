@@ -1,10 +1,12 @@
-# ACA — Air Controller Adapter
+<p align="center"><img src="assets/logo.png" width="128" height="128" alt="ACA app icon: a remote sending a signal, on teal"></p>
+
+<h1 align="center">ACA — Air Controller Adapter</h1>
 
 Customize your **Motorola Ready For Air Remote MR-01** with a native Mac app built in Rust and GPUI. Assign actions to buttons, switch between Normal, Air mouse and Keyboard mappings, and try ACA's own virtual keyboard.
 
 **An independent project, not affiliated with or endorsed by Motorola.** Device names identify compatibility.
 
-![ACA button editor with the interactive 3D MR-01](assets/screenshots/aca-buttons.jpg)
+![ACA button editor: the interactive 3D MR-01 with each button's action, and the inspector for the selected button](assets/screenshots/aca-buttons.jpg)
 
 ## Keyboard preview
 
@@ -35,6 +37,10 @@ The keyboard implementation and automated tests are available, but native text i
 While searching, ACA shows which step it is on: searching (with the seconds left), opening the Bluetooth connection, then waiting for macOS to show the remote.
 
 ## Use the virtual keyboard
+
+![Keyboard settings: layout, language, size, opacity and a non-typing preview](assets/screenshots/aca-keyboard-settings.jpg)
+
+![ACA's virtual keyboard panel](assets/screenshots/aca-keyboard.jpg)
 
 1. In **Buttons**, select a button and the **Normal** or **Air mouse** profile. Assign **Toggle keyboard**; Home or Capture are convenient choices. Assignments save automatically.
 2. Open **Keyboard** settings to choose English or Spanish, QWERTY or alphabetical layout, size and opacity. **Toggle preview** shows a non-typing preview. Drag the panel header to reposition it.
