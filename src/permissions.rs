@@ -260,6 +260,12 @@ impl Grant {
     }
 }
 
+/// macOS runs a quarantined app that was not moved from its download folder
+/// from a randomized read-only copy ("App Translocation").
+pub fn translocated() -> bool {
+    std::env::current_exe().is_ok_and(|exe| exe.to_string_lossy().contains("/AppTranslocation/"))
+}
+
 /// The `.app` bundle that contains `exe` (`ACA.app/Contents/MacOS/<exe>`), if any.
 pub fn app_bundle(exe: &std::path::Path) -> Option<std::path::PathBuf> {
     let bundle = exe.ancestors().nth(3)?;
@@ -271,55 +277,87 @@ pub fn app_bundle(exe: &std::path::Path) -> Option<std::path::PathBuf> {
 /// Explicit "Grant" for one permission: let macOS add the entry where it can,
 /// open the exact Settings list and float the app's icon beside it.
 pub fn grant(kind: Grant) -> Result<String, String> {
+    grant_together(&[kind])
+}
+
+/// Grant permissions that live in the same Settings list in one go: one
+/// list opens and the helper shows every app that still needs it, so the
+/// person drags them in together instead of being asked for one, then the
+/// other. Requests for the reader travel through its own connection.
+pub fn grant_together(kinds: &[Grant]) -> Result<String, String> {
+    let Some(&first) = kinds.first() else {
+        return Err("Nothing to grant".into());
+    };
+    debug_assert!(kinds.iter().all(|k| k.pane() == first.pane()));
     #[cfg(target_os = "macos")]
-    match kind {
-        // Both calls only prompt the first time and add ACA, switched off, to the list.
-        Grant::AppInput => match input() {
-            Access::Granted | Access::Verified => {
-                return Ok("Input Monitoring is already allowed for ACA.".into());
+    for kind in kinds {
+        match kind {
+            // Both calls only prompt the first time and add ACA, switched off, to the list.
+            Grant::AppInput => match input() {
+                Access::Granted | Access::Verified if kinds.len() == 1 => {
+                    return Ok("Input Monitoring is already allowed for ACA.".into());
+                }
+                // The first request waits behind macOS's own prompt, so it must
+                // not hold the window; its answer still arrives through polling.
+                Access::Unknown => {
+                    std::thread::spawn(request_input);
+                }
+                _ => {}
+            },
+            Grant::AppAccessibility => {
+                unsafe extern "C" {
+                    fn aca_request_accessibility() -> bool;
+                }
+                if unsafe { aca_request_accessibility() } && kinds.len() == 1 {
+                    return Ok("Accessibility is already allowed for ACA.".into());
+                }
             }
-            // The first request waits behind macOS's own prompt, so it must
-            // not hold the window; its answer still arrives through polling.
-            Access::Unknown => {
-                std::thread::spawn(request_input);
-            }
-            Access::Denied => {}
-        },
-        Grant::AppAccessibility => {
-            unsafe extern "C" {
-                fn aca_request_accessibility() -> bool;
-            }
-            if unsafe { aca_request_accessibility() } {
-                return Ok("Accessibility is already allowed for ACA.".into());
-            }
+            Grant::AppBluetooth | Grant::ReaderInput => {}
         }
-        Grant::AppBluetooth | Grant::ReaderInput => {}
     }
-    open_settings(kind.pane())?;
-    let detail = format!(
-        "In {}, switch on {}. {}",
-        kind.list(),
-        kind.subject(),
-        kind.purpose()
-    );
-    match kind.bundle() {
-        Some(bundle) => {
-            show_guide(kind.title(), &detail, &bundle);
-            Ok(format!(
-                "Settings opened on {}. Switch on {}, or drag its icon from the small ACA window into the list. This status updates by itself.",
-                kind.list(),
-                kind.subject()
-            ))
-        }
-        None => Ok(format!(
-            "Settings opened on {}. Switch on {}; if it is missing, choose + and add it. This status updates by itself.",
-            kind.list(),
-            kind.subject()
-        )),
+    open_settings(first.pane())?;
+    let names = kinds.iter().map(|k| k.subject()).collect::<Vec<_>>();
+    let who = names.join(" and ");
+    let title = if kinds.len() == 1 {
+        first.title().to_string()
+    } else {
+        format!("{who} · {}", first.list())
+    };
+    let detail = if kinds.len() == 1 {
+        format!(
+            "In {}, switch on {}. {}",
+            first.list(),
+            who,
+            first.purpose()
+        )
+    } else {
+        format!(
+            "In {}, switch on {}. Both are part of ACA and both need it.",
+            first.list(),
+            who
+        )
+    };
+    let bundles = kinds.iter().filter_map(|k| k.bundle()).collect::<Vec<_>>();
+    if bundles.len() == kinds.len() {
+        show_guide(&title, &detail, &bundles);
+        Ok(format!(
+            "Settings opened on {}. Switch on {who}, or drag {} from the small ACA window into the list. This updates by itself.",
+            first.list(),
+            if kinds.len() == 1 {
+                "its icon"
+            } else {
+                "their icons"
+            },
+        ))
+    } else {
+        Ok(format!(
+            "Settings opened on {}. Switch on {who}; if missing, choose + and add it. This updates by itself.",
+            first.list(),
+        ))
     }
 }
 
-fn show_guide(title: &str, detail: &str, bundle: &std::path::Path) {
+fn show_guide(title: &str, detail: &str, bundles: &[std::path::PathBuf]) {
     #[cfg(target_os = "macos")]
     {
         use std::ffi::{CString, c_char};
@@ -327,27 +365,32 @@ fn show_guide(title: &str, detail: &str, bundle: &std::path::Path) {
             fn aca_permission_guide_show(
                 title: *const c_char,
                 detail: *const c_char,
-                path: *const c_char,
+                paths: *const c_char,
             );
         }
         let clean = |s: &str| CString::new(s.replace('\0', "")).unwrap_or_default();
-        let (t, d, p) = (
-            clean(title),
-            clean(detail),
-            clean(&bundle.to_string_lossy()),
-        );
+        let paths = bundles
+            .iter()
+            .map(|b| b.to_string_lossy().replace('\n', " "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (t, d, p) = (clean(title), clean(detail), clean(&paths));
         unsafe { aca_permission_guide_show(t.as_ptr(), d.as_ptr(), p.as_ptr()) }
         unsafe extern "C" {
             fn aca_permission_guide_visible() -> bool;
         }
         crate::launch_log::write(&format!(
             "permission helper for {} visible={}",
-            bundle.file_name().unwrap_or_default().to_string_lossy(),
+            bundles
+                .iter()
+                .map(|b| b.file_name().unwrap_or_default().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("+"),
             unsafe { aca_permission_guide_visible() }
         ));
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = (title, detail, bundle);
+    let _ = (title, detail, bundles);
 }
 
 /// Hide the floating helper, for example once its permission is allowed.

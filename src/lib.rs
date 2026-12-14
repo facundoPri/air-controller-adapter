@@ -23,6 +23,8 @@ pub mod drafts;
 
 pub mod permissions;
 
+pub mod setup;
+
 mod report;
 
 mod configuration;

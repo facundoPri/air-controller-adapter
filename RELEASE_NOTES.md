@@ -1,3 +1,67 @@
+# v0.1.0-preview.7 — Guided setup and a focused keyboard
+
+Setup is now one guided path. The keyboard takes the focus while it is open. Loading no longer stutters.
+
+## Changes
+
+- **Guided setup.** On first run ACA shows one step at a time, in a fixed order, each with one sentence on what it is for and one button:
+  1. **Move ACA to Applications**, only when macOS runs it from a temporary copy.
+  2. **Enable ACA**: approve it in Login Items & Extensions if asked. ACA Reader starts by itself; **Retry reader** is no longer needed.
+  3. **Input Monitoring** for ACA and ACA Reader together. The small "ACA permissions" window shows both icons: "Drag these two into the list". macOS applies ACA's own switch only after a restart, so the step says so and offers **Reopen ACA**. Setup resumes on that step, and ACA Reader is never asked for twice.
+  4. **Accessibility** (Device Control and Data Access on macOS 27).
+
+  A step that is already done is skipped. Each step advances by itself, and setup ends with **Done → Connect the remote**.
+- **Smooth loading.** Asking macOS for the background service's status took about 80 ms once a second on ACA's main thread, and checking the app's signature took about 100 ms when the reader started. Both now run in the background. Spinners turn at a constant speed.
+- **Search shows its step**:
+  - **Step 1 of 3** searches, with the seconds left, counted from when Bluetooth actually starts scanning.
+  - **Step 2** opens the remote's Bluetooth connection.
+  - **Step 3** waits for macOS to show the remote.
+- **Toggle keyboard opens wherever you are typing.** It used to require a text field that macOS Accessibility could see, which fails in browsers and many apps, so the keyboard silently did not open. While open, it has the focus:
+  - the remote's arrows and your Mac's arrow keys move between keys;
+  - OK or Return types into the app you were using;
+  - the same button, Esc, or a click anywhere else closes it;
+  - once it is closed, the arrows work normally.
+
+  **Keyboard → Open keyboard** opens it with the mouse. Password fields are not supported.
+- **On-screen keyboard was removed.** Its assignments become **Toggle keyboard**. A backup is written to `config.on-screen-keyboard.backup.json`, and ACA shows a notice.
+- `ACA.log` records each setup step and keyboard open or failure.
+
+## Install
+
+1. Back up `~/Library/Application Support/ReadyForAirLab/`. Configuration remains v3.
+2. From preview.6, choose **Disconnect**, then **Connection → Diagnostics → Remove background service**, quit ACA and move the old app aside.
+3. Download `ACA-v0.1.0-preview.7-macos-arm64.zip`, extract it, and move `ACA.app` to Applications before opening it. Gatekeeper steps are unchanged from preview.6 below.
+4. Follow the setup steps.
+
+## What to test
+
+Send `~/Library/Logs/ACA/ACA.log` and short notes.
+
+1. **Setup.**
+   - Did any step ask for something already allowed?
+   - Did each step advance by itself?
+   - After **Reopen ACA**, did it come back on the same step?
+2. **Search.** Is the spinner smooth, and does the text always say which step it is on?
+3. **Keyboard.**
+   - Assign **Toggle keyboard** to a button.
+   - In Safari or Chrome, focus a search field and press the button.
+   - Type with the remote's arrows and OK, then close it with the same button.
+   - Check that the arrow keys work normally afterwards.
+
+## Validation and remaining limits
+
+- Automated tests pass with every feature set.
+- Verified end to end in a clean macOS 27 virtual machine:
+  - the setup flow;
+  - Reopen ACA and resume;
+  - the two-icon window;
+  - the Done card;
+  - the search steps;
+  - opening the keyboard over TextEdit, typing with the physical arrows and Return, and closing with Esc or an outside click.
+- **Not verified**: anything with an MR-01, including the remote's arrows while the keyboard is open. The virtual machine has no Bluetooth or remote.
+
+---
+
 # v0.1.0-preview.6 — Permission setup
 
 ACA now guides each permission from inside the app and notices a reader grant by itself. This build also logs enough to diagnose missing remote buttons from a single test. The virtual keyboard and the embedded managed reader remain enabled.

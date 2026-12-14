@@ -87,6 +87,16 @@ impl Events {
         self.try_send(event)
     }
 }
+static REARM: AtomicBool = AtomicBool::new(false);
+/// Let the running reader try the background service again, e.g. right after
+/// it was enabled. A connected reader ignores this.
+pub fn rearm_reader() {
+    REARM.store(true, Ordering::Release);
+}
+
+/// How long a direct search listens for an advertising MR-01.
+pub const SEARCH_SECONDS: u64 = 15;
+
 pub fn log(tx: &Events, message: impl Into<String>) {
     let _ = tx.send(Event::Log(message.into()));
 }
@@ -431,6 +441,9 @@ fn service_tick(
         return;
     }
     if let Some(broker) = broker {
+        if REARM.swap(false, Ordering::AcqRel) {
+            broker.rearm();
+        }
         // macOS keeps telling a running reader that Input Monitoring is
         // missing after it was allowed. While it says so, start a fresh
         // reader every few seconds; the old one exits after its session.
@@ -848,7 +861,7 @@ async fn discovery_session(
         adapter.start_scan(ScanFilter::default()).await.map_err(|e| e.to_string())?;
         log(tx, "Searching directly for 15 seconds. Hold Back + OK until the LED flashes; the remote does not need to appear in Bluetooth Settings.");
         let mut found = std::collections::BTreeMap::new();
-        for _ in 0..30 {
+        for _ in 0..SEARCH_SECONDS * 2 {
             for peripheral in adapter.peripherals().await.map_err(|e| e.to_string())? {
                 let props = peripheral.properties().await.map_err(|e| e.to_string())?;
                 if props.as_ref().and_then(|p| p.local_name.as_deref()) == Some(REMOTE_NAME) {

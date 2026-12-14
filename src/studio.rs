@@ -319,6 +319,8 @@ impl Action {
             SystemAction::AppExpose,
             SystemAction::ShowDesktop,
             SystemAction::Launchpad,
+            // Builds with ACA's own keyboard offer Toggle keyboard instead.
+            #[cfg(not(feature = "virtual-keyboard"))]
             SystemAction::OnScreenKeyboard,
             SystemAction::VolumeUp,
             SystemAction::VolumeDown,
@@ -675,6 +677,8 @@ pub struct Studio {
     pub logs: Vec<LogEntry>,
     pub connected: bool,
     pub connecting: bool,
+    /// When the current direct search began, and whether it found the remote.
+    search: Option<(Instant, bool)>,
     pub listening: bool,
     pub native_active: bool,
     pub capture_service: bool,
@@ -741,8 +745,20 @@ pub struct Studio {
     learn_reports: [u32; 4],
     /// Report IDs already noted in ACA.log for this reader, by path (true = background reader).
     seen_reports: std::collections::BTreeSet<(bool, u8)>,
-    /// Permission the floating Settings helper is showing, closed once allowed.
-    pub permission_guide: Option<crate::permissions::Grant>,
+    /// Permissions the floating Settings helper is showing, closed once all are allowed.
+    pub permission_guide: Vec<crate::permissions::Grant>,
+    /// Guided setup: Input Monitoring was requested in this run.
+    setup_asked_input: bool,
+    /// The setup guide finished during this run; show "Done" until dismissed.
+    pub setup_just_finished: bool,
+    setup_was_open: bool,
+    /// The reader's Input Monitoring as it last answered, kept while it
+    /// restarts so a finished step does not reopen for a moment.
+    reader_input_known: crate::permissions::Access,
+    /// Since when the enabled service's reader has not answered.
+    reader_down_since: Option<Instant>,
+    setup_rearmed: Option<Instant>,
+    setup_reader_requested: Option<Instant>,
     /// Last permission state written to ACA.log.
     logged_permissions: Option<(crate::permissions::Snapshot, crate::permissions::Access)>,
     config_error: bool,
@@ -810,6 +826,7 @@ impl Studio {
             logs: vec![],
             connected: false,
             connecting: false,
+            search: None,
             listening: false,
             native_active: false,
             capture_service: false,
@@ -872,7 +889,14 @@ impl Studio {
             learn_started: None,
             learn_reports: [0; 4],
             seen_reports: Default::default(),
-            permission_guide: None,
+            permission_guide: vec![],
+            setup_asked_input: false,
+            setup_just_finished: false,
+            setup_was_open: false,
+            reader_input_known: Default::default(),
+            reader_down_since: None,
+            setup_rearmed: None,
+            setup_reader_requested: None,
             logged_permissions: None,
             config_error: false,
             disk_config: None,
@@ -898,6 +922,8 @@ impl Studio {
             }
         }
         if s.instance.is_some() {
+            #[cfg(feature = "managed-reader")]
+            crate::session::prepare_signature_check();
             s.start_listening();
         }
         s
@@ -1169,6 +1195,7 @@ impl Studio {
         self.discovery_generation = self.discovery_generation.wrapping_add(1);
         self.discovery_error = None;
         self.connecting = true;
+        self.search = Some((Instant::now(), false));
         self.ble_session = true;
         self.discover_requested = false;
         self.candidates.clear();
@@ -1325,10 +1352,7 @@ impl Studio {
                 {
                     self.session_end = None;
                     self.launcher.enable()?;
-                    Ok(
-                        "Complete ACA setup in Login Items & Extensions, then choose Retry reader."
-                            .into(),
-                    )
+                    Ok("Enabling ACA. If macOS asks, switch on ACA in Login Items & Extensions; setup continues by itself.".into())
                 }
                 #[cfg(not(feature = "managed-reader"))]
                 {
@@ -1369,6 +1393,19 @@ impl Studio {
                     let _ = self.grant(crate::permissions::Grant::ReaderInput);
                 }
                 Ok("Asked macOS to list ACA Reader in Input Monitoring. Switch it on; this status updates by itself.".into())
+            }
+            ConnectionCommand::ResolveSetup
+                if self.setup_guide().is_some_and(|g| {
+                    g.action.is_some_and(|a| {
+                        !matches!(
+                            a,
+                            crate::setup::Action::QuitToMove | crate::setup::Action::ReopenAca
+                        )
+                    })
+                }) =>
+            {
+                let action = self.setup_guide().and_then(|g| g.action).unwrap();
+                self.setup_action(action)
             }
             ConnectionCommand::ResolveSetup => match self.connection_status().next_action {
                 Some(SetupAction::EnableService) => {
@@ -1416,7 +1453,7 @@ impl Studio {
             return Err("Runtime I/O is disabled for this session.".into());
         }
         let result = crate::permissions::grant(kind);
-        self.permission_guide = result.is_ok().then_some(kind);
+        self.permission_guide = if result.is_ok() { vec![kind] } else { vec![] };
         if kind == crate::permissions::Grant::ReaderInput && self.capture_service {
             // Also restarts the reader recheck at its fastest pace.
             self.reader_permission_request
@@ -1655,6 +1692,211 @@ impl Studio {
             crate::service::Status::Unknown
         }
     }
+    /// What the guided setup needs to know, gathered from live state.
+    pub fn setup_facts(&self) -> crate::setup::Facts {
+        let managed = cfg!(feature = "managed-reader");
+        let service = self.connection_service_status();
+        crate::setup::Facts {
+            managed,
+            translocated: self.io_enabled && crate::permissions::translocated(),
+            // A reader that answers proves the service is enabled.
+            service: if self.capture_service {
+                Some(crate::service::Status::Enabled)
+            } else if self.service_checked() {
+                Some(service)
+            } else {
+                None
+            },
+            service_busy: self.service_busy(),
+            service_error: self.service_error(),
+            input: self.permission_snapshot.input,
+            accessibility: self.permission_snapshot.accessibility,
+            reader_up: self.capture_service,
+            reader_silent: self
+                .reader_down_since
+                .is_some_and(|t| t.elapsed() > Duration::from_secs(10)),
+            reader_input: if self.capture_service {
+                self.capture_access
+            } else {
+                self.reader_input_known
+            },
+            asked_input: self.setup_asked_input,
+        }
+    }
+    /// The current setup step, or `None` once ACA is set up.
+    pub fn setup_guide(&self) -> Option<crate::setup::Guide> {
+        crate::setup::guide(&self.setup_facts())
+    }
+    fn service_checked(&self) -> bool {
+        #[cfg(feature = "managed-reader")]
+        {
+            self.launcher.status != crate::service::Status::Unknown
+        }
+        #[cfg(not(feature = "managed-reader"))]
+        {
+            true
+        }
+    }
+    fn service_busy(&self) -> bool {
+        #[cfg(feature = "managed-reader")]
+        {
+            self.launcher.pending() && !self.capture_service
+        }
+        #[cfg(not(feature = "managed-reader"))]
+        {
+            false
+        }
+    }
+    fn service_error(&self) -> Option<String> {
+        #[cfg(feature = "managed-reader")]
+        {
+            self.launcher.last_error.clone()
+        }
+        #[cfg(not(feature = "managed-reader"))]
+        {
+            None
+        }
+    }
+    /// Run the button of the current setup step. Quitting and reopening ACA
+    /// belong to the window and are handled there.
+    pub fn setup_action(&mut self, action: crate::setup::Action) -> Result<String, String> {
+        use crate::{permissions::Grant, setup::Action};
+        let result = match action {
+            Action::QuitToMove | Action::ReopenAca => Ok(String::new()),
+            Action::EnableService => self.connection_command(ConnectionCommand::EnableService),
+            Action::OpenLoginItems => {
+                crate::service::open_settings();
+                Ok(
+                    "Switch on ACA in Login Items & Extensions. This step finishes by itself."
+                        .into(),
+                )
+            }
+            Action::OpenInputMonitoring => {
+                self.setup_asked_input = true;
+                let mut kinds = vec![];
+                if !self.permission_snapshot.input.allowed() {
+                    kinds.push(Grant::AppInput);
+                }
+                if cfg!(feature = "managed-reader") && !self.capture_access.allowed() {
+                    kinds.push(Grant::ReaderInput);
+                    // Let macOS list the reader too; ACA rechecks it by itself.
+                    if self.capture_service {
+                        self.reader_permission_request
+                            .store(true, Ordering::Release);
+                        self.setup_reader_requested = Some(Instant::now());
+                    }
+                }
+                if kinds.is_empty() {
+                    return Ok("Input Monitoring is already allowed.".into());
+                }
+                if !self.io_enabled {
+                    return Ok("Asked the reader for Input Monitoring.".into());
+                }
+                let result = crate::permissions::grant_together(&kinds);
+                self.permission_guide = if result.is_ok() { kinds } else { vec![] };
+                result
+            }
+            Action::RestartReader => {
+                self.reader_down_since = None;
+                self.retry_setup()
+            }
+            Action::OpenAccessibility => self.grant(Grant::AppAccessibility),
+        };
+        self.diagnostic(&format!(
+            "setup {action:?} ok={} {}",
+            result.is_ok(),
+            self.permission_summary()
+        ));
+        result
+    }
+    /// Keep the guided setup moving without clicks: start the reader once the
+    /// service is enabled, keep asking a freshly restarted reader for its
+    /// permission, and note when setup finishes.
+    fn tend_setup(&mut self) {
+        if self.capture_service {
+            self.reader_input_known = self.capture_access;
+        }
+        let guide = self.setup_guide();
+        if self.setup_was_open && guide.is_none() {
+            self.setup_just_finished = true;
+            self.diagnostic(&format!("setup finished {}", self.permission_summary()));
+        }
+        self.setup_was_open = guide.is_some();
+        if !cfg!(feature = "managed-reader") || !self.io_enabled {
+            return;
+        }
+        let enabled = self.connection_service_status() == crate::service::Status::Enabled;
+        // A reader stopped by an earlier service error is started again
+        // once the service is enabled, instead of asking for Retry reader.
+        if enabled
+            && guide.is_some()
+            && !self.capture_service
+            && self.reader_thread.is_none()
+            && self.connection_wanted
+            && self.stopping.is_none()
+            && self
+                .setup_rearmed
+                .is_none_or(|t| t.elapsed() > Duration::from_secs(3))
+        {
+            self.setup_rearmed = Some(Instant::now());
+            self.session_end = None;
+            self.reader_error = None;
+            self.engine_error = None;
+            self.start_listening();
+        }
+        if enabled && !self.capture_service && self.reader_thread.is_some() {
+            let since = *self.reader_down_since.get_or_insert_with(Instant::now);
+            // The reader tries the service once per start; after enabling
+            // it, ask it to try again instead of waiting for Retry reader.
+            if guide.is_some()
+                && since.elapsed() > Duration::from_millis(500)
+                && self
+                    .setup_rearmed
+                    .is_none_or(|t| t.elapsed() > Duration::from_secs(3))
+            {
+                self.setup_rearmed = Some(Instant::now());
+                hardware::rearm_reader();
+            }
+        } else {
+            self.reader_down_since = None;
+        }
+        // A restarted reader can report "not determined"; asking again is
+        // silent for the background reader and returns the real state.
+        if self.setup_asked_input
+            && self.capture_service
+            && self.capture_access == crate::permissions::Access::Unknown
+            && self
+                .setup_reader_requested
+                .is_none_or(|t| t.elapsed() > Duration::from_secs(5))
+        {
+            self.setup_reader_requested = Some(Instant::now());
+            self.reader_permission_request
+                .store(true, Ordering::Release);
+        }
+    }
+    /// Where a direct search stands, in the person's terms. Whole seconds keep
+    /// the countdown moving without re-rendering every poll.
+    fn search_step(&self) -> String {
+        if self.discovery.is_some()
+            && self.permission_snapshot.bluetooth == crate::permissions::Access::Unknown
+        {
+            return "Waiting for Bluetooth permission. Choose Allow in the macOS prompt.".into();
+        }
+        match self.search {
+            Some((_, true)) => {
+                "Step 2 of 3 · Remote found. Opening its Bluetooth connection…".into()
+            }
+            Some((since, false)) => {
+                match hardware::SEARCH_SECONDS.saturating_sub(since.elapsed().as_secs()) {
+                    0 => "Step 1 of 3 · Finishing the search…".into(),
+                    left => format!(
+                        "Step 1 of 3 · Searching for the remote · {left} s left. Hold Back + OK until the LED flashes."
+                    ),
+                }
+            }
+            None => "Connecting to the remote…".into(),
+        }
+    }
     pub fn connection_status(&self) -> ConnectionStatus {
         let (state, reason, next_action) = if let Some(error) = &self.cleanup_error {
             (Readiness::Failed, error.clone(), None)
@@ -1699,14 +1941,7 @@ impl Studio {
                 Some(SetupAction::RepairConfiguration),
             )
         } else if self.connecting {
-            let reason = if self.discovery.is_some()
-                && self.permission_snapshot.bluetooth == crate::permissions::Access::Unknown
-            {
-                "Waiting for Bluetooth permission. Choose Allow in the macOS prompt."
-            } else {
-                "Searching for or connecting to the remote…"
-            };
-            (Readiness::Connecting, reason.into(), None)
+            (Readiness::Connecting, self.search_step(), None)
         } else if let Some(notice) = &self.startup_notice {
             (
                 Readiness::NeedsSetup,
@@ -1721,49 +1956,52 @@ impl Studio {
                 "Select the remote to use.".into(),
                 Some(SetupAction::SelectDevice),
             )
-        } else if !self.permission_snapshot.input.allowed() {
-            (
-                Readiness::NeedsSetup,
-                "Switch on ACA in Input Monitoring so it can see every remote button.".into(),
-                Some(SetupAction::StudioInput),
-            )
-        } else if !self.permission_snapshot.accessibility {
-            (
-                Readiness::NeedsSetup,
-                "Switch on ACA in Accessibility so it can perform actions and type.".into(),
-                Some(SetupAction::Accessibility),
-            )
-        } else if cfg!(feature = "managed-reader") && self.session_end.is_some() {
+        } else if cfg!(feature = "managed-reader")
+            && self.session_end.is_some()
+            && self
+                .setup_guide()
+                .is_none_or(|g| g.step >= crate::setup::Step::EnableService)
+        {
+            // The approved service went away: enabling it again comes first.
             (
                 Readiness::NeedsSetup,
                 self.session_end.as_ref().unwrap().message(),
                 Some(SetupAction::EnableService),
             )
-        } else if cfg!(feature = "managed-reader")
-            && !self.capture_service
-            && matches!(
-                self.connection_service_status(),
-                crate::service::Status::NotRegistered | crate::service::Status::NotFound
-            )
-            && !self.capture_starting()
-        {
-            (Readiness::NeedsSetup, "Enable ACA's background service. macOS may ask you to approve it once in Login Items & Extensions.".into(), Some(SetupAction::EnableService))
-        } else if cfg!(feature = "managed-reader")
-            && self.connection_service_status() == crate::service::Status::RequiresApproval
-        {
+        } else if let Some(guide) = self.setup_guide() {
+            // Setup is one guided path; its current step is the next action.
+            use crate::setup::Action;
+            let next = guide.action.and_then(|action| match action {
+                Action::QuitToMove => None,
+                Action::EnableService => Some(SetupAction::EnableService),
+                Action::OpenLoginItems => Some(SetupAction::ApproveService),
+                Action::OpenInputMonitoring | Action::ReopenAca
+                    if !self.permission_snapshot.input.allowed() =>
+                {
+                    Some(SetupAction::StudioInput)
+                }
+                Action::OpenInputMonitoring | Action::ReopenAca => Some(SetupAction::CaptureInput),
+                Action::RestartReader => Some(SetupAction::RetryReader),
+                Action::OpenAccessibility => Some(SetupAction::Accessibility),
+            });
             (
-                Readiness::NeedsSetup,
-                "Allow ACA in Login Items & Extensions, then retry the reader.".into(),
-                Some(SetupAction::ApproveService),
+                if next.is_none() && guide.busy {
+                    Readiness::Preparing
+                } else {
+                    Readiness::NeedsSetup
+                },
+                format!(
+                    "Setup {} of {} · {}: {}",
+                    guide.number, guide.total, guide.title, guide.status
+                ),
+                next,
             )
         } else if self.capture_service && !self.capture_access.allowed() {
+            // Builds without the managed reader authorize their helper per session.
             (
                 Readiness::NeedsSetup,
                 if self.capture_access == crate::permissions::Access::Unknown {
                     "Request Input Monitoring for the ACA reader. macOS has not determined its permission yet.".into()
-                } else if cfg!(feature = "managed-reader") {
-                    "Switch on ACA Reader in Input Monitoring. ACA rechecks it every few seconds."
-                        .into()
                 } else {
                     "Enable Input Monitoring for ACA Capture.".into()
                 },
@@ -1837,6 +2075,10 @@ impl Studio {
                 Readiness::Preparing,
                 if self.native_active {
                     "Press a remote button to verify input."
+                } else if self.transport == TransportEvidence::LocalBluetoothConnected
+                    && !self.listening
+                {
+                    "Step 3 of 3 · Bluetooth link open. Waiting for macOS to show the remote…"
                 } else {
                     "Preparing the remote reader…"
                 }
@@ -1983,14 +2225,21 @@ impl Studio {
             self.logged_permissions = Some(now);
             self.diagnostic(&format!("permissions {}", self.permission_summary()));
         }
-        if let Some(kind) = self.permission_guide {
-            if kind.met(self.permission_snapshot, self.capture_access) == Some(true) {
-                self.permission_guide = None;
-                if self.io_enabled {
-                    crate::permissions::close_guide();
-                }
-                self.log("permissions", format!("{} allowed.", kind.title()));
+        if !self.permission_guide.is_empty()
+            && self
+                .permission_guide
+                .iter()
+                .all(|k| k.met(self.permission_snapshot, self.capture_access) == Some(true))
+        {
+            let names = std::mem::take(&mut self.permission_guide)
+                .iter()
+                .map(|k| k.title())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if self.io_enabled {
+                crate::permissions::close_guide();
             }
+            self.log("permissions", format!("{names} allowed."));
         }
     }
     pub fn poll(&mut self) {
@@ -2028,6 +2277,7 @@ impl Studio {
         {
             self.suspend_actions();
         }
+        self.tend_setup();
 
         if self.actions_enabled && self.config.validate().is_err() {
             self.suspend_actions();
@@ -2093,6 +2343,9 @@ impl Studio {
                 }
                 Event::BleSelected(id) => {
                     self.known_ble = Some(id);
+                    if let Some((_, found)) = &mut self.search {
+                        *found = true;
+                    }
                 }
                 Event::BleFailed(error) => {
                     self.discovery_error = Some(error.clone());
@@ -2124,6 +2377,11 @@ impl Studio {
                 }
                 Event::BluetoothState(state) => {
                     self.bluetooth_state = state;
+                    // The scan starts now, after any Bluetooth prompt; the
+                    // countdown follows the scan, not the click.
+                    if let Some((since, false)) = &mut self.search {
+                        *since = Instant::now();
+                    }
                 }
                 Event::CaptureService(ready) => {
                     if ready && self.session_end.is_some() {
@@ -2495,9 +2753,14 @@ mod tests {
         s.listening = true;
         s.capture_service = true;
         s.poll_with_trust(true);
+        // The guided Input Monitoring step also asks the reader.
         assert_eq!(
             s.connection_status().next_action,
-            Some(SetupAction::RequestReaderInput)
+            Some(if cfg!(feature = "managed-reader") {
+                SetupAction::CaptureInput
+            } else {
+                SetupAction::RequestReaderInput
+            })
         );
         assert!(!s.actions_enabled);
         assert!(s.direct_mapping.read().unwrap().is_none());
@@ -2739,6 +3002,29 @@ mod tests {
         s.permission_snapshot.accessibility = false;
         assert_eq!(s.connection_status().state, Readiness::Connecting);
         assert!(s.connection_status().next_action.is_none());
+    }
+
+    #[cfg(feature = "managed-reader")]
+    #[test]
+    fn a_restarting_reader_does_not_reopen_finished_setup() {
+        use crate::permissions::Access;
+        let mut s = Studio::new_inner(
+            std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()),
+            false,
+        );
+        s.launcher.status = crate::service::Status::Enabled;
+        s.permission_snapshot.input = Access::Granted;
+        s.permission_snapshot.accessibility = true;
+        s.capture_service = true;
+        s.capture_access = Access::Granted;
+        s.tend_setup();
+        assert!(s.setup_guide().is_none());
+        // Search again restarts the reader; it answers Unknown meanwhile.
+        s.capture_service = false;
+        s.capture_access = Access::Unknown;
+        s.tend_setup();
+        assert!(s.setup_guide().is_none());
+        assert!(!s.setup_just_finished);
     }
 
     #[test]
@@ -2999,6 +3285,11 @@ mod tests {
             std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()),
             false,
         );
+        // Setup enables the service first; this test starts after that.
+        #[cfg(feature = "managed-reader")]
+        {
+            s.launcher.status = crate::service::Status::Enabled;
+        }
         s.connected = true;
         s.poll_with_access(crate::permissions::Snapshot {
             input: Access::Denied,
@@ -3426,6 +3717,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    #[cfg(not(feature = "virtual-keyboard"))]
     fn on_screen_keyboard_preset_saves_and_reloads_without_execution() {
         let action: Action =
             serde_json::from_str(r#"{"type":"system","command":"on_screen_keyboard"}"#).unwrap();

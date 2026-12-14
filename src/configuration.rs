@@ -116,15 +116,42 @@ fn validate_old_action(action: &Action) -> Result<(), String> {
     }
 }
 
+/// "On-screen keyboard" opened macOS's Accessibility Keyboard. It was
+/// removed; each use becomes ACA's own Toggle keyboard. Returns how many.
 #[cfg(feature = "virtual-keyboard")]
-fn contains_legacy_keyboard(action: &Action) -> bool {
+fn replace_on_screen_keyboard(action: &mut Action) -> usize {
     match action {
         Action::System {
             command: crate::studio::SystemAction::OnScreenKeyboard,
-        } => true,
-        Action::Macro { steps } => steps.iter().any(contains_legacy_keyboard),
-        _ => false,
+        } => {
+            *action = Action::Keyboard {
+                command: crate::keyboard_model::KeyboardAction::Toggle,
+            };
+            1
+        }
+        Action::Macro { steps } => steps.iter_mut().map(replace_on_screen_keyboard).sum(),
+        _ => 0,
     }
+}
+#[cfg(feature = "virtual-keyboard")]
+fn replace_on_screen_keyboards(config: &mut Config) -> usize {
+    config
+        .buttons
+        .iter_mut()
+        .map(|b| {
+            replace_on_screen_keyboard(&mut b.normal)
+                + replace_on_screen_keyboard(&mut b.air_mouse)
+                + replace_on_screen_keyboard(&mut b.keyboard)
+        })
+        .sum()
+}
+#[cfg(feature = "virtual-keyboard")]
+fn on_screen_keyboard_notice(count: usize) -> String {
+    format!(
+        "On-screen keyboard was removed: {count} assignment{} now use{} Toggle keyboard, which opens ACA's keyboard.",
+        if count == 1 { "" } else { "s" },
+        if count == 1 { "s" } else { "" },
+    )
 }
 
 pub(crate) fn load(path: &Path, bytes: &[u8]) -> Result<(Config, Option<String>), String> {
@@ -134,7 +161,26 @@ pub(crate) fn load(path: &Path, bytes: &[u8]) -> Result<(Config, Option<String>)
         .and_then(|v| v.as_u64())
         .ok_or("Unsupported or missing configuration version")?;
     if version == u64::from(Config::VERSION) {
-        let config: Config = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        #[allow(unused_mut)]
+        let mut config: Config = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        #[cfg(feature = "virtual-keyboard")]
+        {
+            let count = replace_on_screen_keyboards(&mut config);
+            if count > 0 {
+                config.validate()?;
+                let backup = path.with_file_name("config.on-screen-keyboard.backup.json");
+                backup_exact(&backup, bytes)?;
+                atomic_json_checked(path, &config, Some(bytes))?;
+                return Ok((
+                    config,
+                    Some(format!(
+                        "{} Original saved to {}.",
+                        on_screen_keyboard_notice(count),
+                        backup.display()
+                    )),
+                ));
+            }
+        }
         config.validate()?;
         return Ok((config, None));
     }
@@ -212,15 +258,16 @@ pub(crate) fn load(path: &Path, bytes: &[u8]) -> Result<(Config, Option<String>)
         }
         _ => return Err(format!("Unsupported configuration version: {version}")),
     };
-    config.validate()?;
     #[cfg(feature = "virtual-keyboard")]
-    if config
-        .buttons
-        .iter()
-        .any(|b| contains_legacy_keyboard(&b.normal) || contains_legacy_keyboard(&b.air_mouse))
+    let mut config = config;
+    #[cfg(feature = "virtual-keyboard")]
     {
-        notices.push("Legacy On-screen keyboard actions were preserved. Conversion to ACA Toggle keyboard is deferred until native focus and ordered macro gates pass.".into());
+        let count = replace_on_screen_keyboards(&mut config);
+        if count > 0 {
+            notices.push(on_screen_keyboard_notice(count));
+        }
     }
+    config.validate()?;
     let backup = path.with_file_name(format!("config.v{version}.backup.json"));
     backup_exact(&backup, bytes)?;
     if std::fs::read(path).map_err(|e| e.to_string())? != bytes {
@@ -286,7 +333,7 @@ mod tests {
         path
     }
     #[test]
-    fn v2_migration_preserves_actions_sources_and_nested_legacy_keyboard() {
+    fn v2_migration_preserves_actions_sources_and_converts_nested_legacy_keyboard() {
         let mut original = version_two();
         original["buttons"][0]["normal"] = serde_json::json!({"type":"macro","steps":[
             {"type":"shortcut","key":"c","modifiers":["command"]},
@@ -303,7 +350,14 @@ mod tests {
         let (config, notice) = load(&path, &bytes).unwrap();
         assert_eq!(config.version, 3);
         assert_eq!(config.mouse_idle_ms, 7234);
-        assert!(notice.unwrap().contains("deferred"));
+        assert!(
+            notice
+                .unwrap()
+                .contains("On-screen keyboard was removed: 1 assignment")
+        );
+        // The removed action becomes ACA's own Toggle keyboard, everything else is kept.
+        original["buttons"][0]["normal"]["steps"][1]["steps"][0] =
+            serde_json::json!({"type":"keyboard","command":"toggle"});
         let mut migrated = serde_json::to_value(&config).unwrap();
         migrated["version"] = 2.into();
         migrated.as_object_mut().unwrap().remove("keyboard");
@@ -320,6 +374,33 @@ mod tests {
         let (_, notice) = load(&path, &final_bytes).unwrap();
         assert!(notice.is_none());
         assert_eq!(std::fs::read(&path).unwrap(), final_bytes);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn current_configs_trade_on_screen_keyboard_for_toggle_keyboard_once() {
+        let mut config = serde_json::to_value(Config::default()).unwrap();
+        config["buttons"][2]["air_mouse"] =
+            serde_json::json!({"type":"system","command":"on_screen_keyboard"});
+        let bytes = serde_json::to_vec_pretty(&config).unwrap();
+        let path = fixture(&bytes);
+        let (loaded, notice) = load(&path, &bytes).unwrap();
+        let notice = notice.unwrap();
+        assert!(
+            notice.contains("1 assignment now uses Toggle keyboard"),
+            "{notice}"
+        );
+        assert_eq!(
+            loaded.buttons[2].air_mouse,
+            Action::Keyboard {
+                command: crate::keyboard_model::KeyboardAction::Toggle
+            }
+        );
+        assert_eq!(
+            std::fs::read(path.with_file_name("config.on-screen-keyboard.backup.json")).unwrap(),
+            bytes
+        );
+        let saved = std::fs::read(&path).unwrap();
+        assert_eq!(load(&path, &saved).unwrap().1, None);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
     #[test]

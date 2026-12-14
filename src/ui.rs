@@ -21,13 +21,14 @@ mod interaction;
 #[cfg(feature = "virtual-keyboard")]
 mod keyboard_panel;
 mod remote_stage;
+mod setup_view;
 mod status;
 mod theme;
 
 pub use theme::install as install_theme;
 
 use gpui_kit::{
-    base::FocusTrapElement,
+    base::{Disableable, FocusTrapElement},
     component::{
         Icon, IconName, Sizable,
         button::{Button, ButtonVariants},
@@ -75,6 +76,17 @@ pub struct StudioApp {
     keyboard_test_due: Option<(Instant, u64)>,
     #[cfg(feature = "virtual-keyboard")]
     keyboard_saved_position: Option<ready_for_air::keyboard_model::KeyboardPosition>,
+    /// The open keyboard owns the physical arrows, Return and Esc.
+    #[cfg(feature = "virtual-keyboard")]
+    keyboard_keys: bool,
+    /// ACA was in front when the keyboard was asked to open; the previous
+    /// app is being brought back first.
+    #[cfg(feature = "virtual-keyboard")]
+    keyboard_switching: bool,
+    #[cfg(feature = "virtual-keyboard")]
+    physical_press: u64,
+    /// The setup step whose button produced the last "setup" message.
+    setup_reported: Option<ready_for_air::setup::Step>,
     studio: Studio,
     view: View,
     selected: ButtonId,
@@ -119,6 +131,7 @@ pub struct StudioApp {
 impl StudioApp {
     pub fn new(root: PathBuf, startup_issue: Option<String>, cx: &mut Context<Self>) -> Self {
         let mut studio = Studio::new(root);
+        ready_for_air::native_keyboard::track_apps();
         if let Some(issue) = startup_issue {
             studio.report_startup_issue(issue);
         }
@@ -142,6 +155,13 @@ impl StudioApp {
             keyboard_test_due: None,
             #[cfg(feature = "virtual-keyboard")]
             keyboard_saved_position: None,
+            #[cfg(feature = "virtual-keyboard")]
+            keyboard_keys: false,
+            #[cfg(feature = "virtual-keyboard")]
+            keyboard_switching: false,
+            #[cfg(feature = "virtual-keyboard")]
+            physical_press: 0,
+            setup_reported: None,
             fingerprint: fingerprint(&studio),
             studio,
             view: View::Buttons,
@@ -398,7 +418,8 @@ impl StudioApp {
             .label(next.label)
             .small()
             .map(|b| if primary { b.primary() } else { b.outline() })
-            .loading(resolving)
+            .disabled(resolving)
+            .when(resolving, |b| b.child(theme::spinner(MUTED)))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.run_step(next.step.clone());
                 cx.notify();
@@ -549,9 +570,14 @@ impl StudioApp {
             )
             .when_some(device_action, |d, b| d.child(no_drag(div()).child(b)))
             .child(div().flex_1())
-            .when(self.view == View::Buttons, |d| {
-                d.child(self.profile_selector(cx))
-            })
+            // Profiles mean nothing until setup is done.
+            .when(
+                self.view == View::Buttons
+                    && (self.offline_editing
+                        || (self.studio.setup_guide().is_none()
+                            && !self.studio.setup_just_finished)),
+                |d| d.child(self.profile_selector(cx)),
+            )
     }
 
     fn render_migration_banner(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -856,6 +882,7 @@ fn reopen_app() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let bundle = ready_for_air::permissions::app_bundle(&exe)
         .ok_or("Reopen works from ACA.app. Quit and start ACA again.")?;
+    use std::os::unix::process::CommandExt;
     std::process::Command::new("/bin/sh")
         .args([
             "-c",
@@ -863,6 +890,9 @@ fn reopen_app() -> Result<(), String> {
         ])
         .arg(bundle)
         .arg(std::process::id().to_string())
+        // launchd ends the app's process group when ACA exits; the helper
+        // that reopens it must live outside that group.
+        .process_group(0)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

@@ -46,36 +46,52 @@ void aca_keyboard_target_free(void *raw) {
     free(target);
 }
 
-static void focus_changed(AXObserverRef observer, AXUIElementRef element, CFStringRef notification, void *context) {
-    (void)observer; (void)element; (void)notification;
-    ACAKeyboardInvalidation *status = (__bridge id)((ACATarget *)context)->invalidation;
-    status.invalidated = YES;
+static pid_t previous_app = 0;
+static id activation_token = nil;
+
+// Remember the last app other than ACA, so the keyboard can be opened from
+// ACA's own window and still type where the person was working.
+void aca_keyboard_track_apps(void) {
+    if (activation_token) return;
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (front && front.processIdentifier != getpid()) previous_app = front.processIdentifier;
+    activation_token = [NSWorkspace.sharedWorkspace.notificationCenter
+        addObserverForName:NSWorkspaceDidActivateApplicationNotification object:nil queue:nil
+                usingBlock:^(NSNotification *note) {
+        NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+        if (app.processIdentifier != getpid()) previous_app = app.processIdentifier;
+    }];
 }
+
+/// Bring back the app used before ACA. False when there is none.
+bool aca_keyboard_activate_previous(void) {
+    NSRunningApplication *app = previous_app ? [NSRunningApplication runningApplicationWithProcessIdentifier:previous_app] : nil;
+    if (!app || app.terminated) return false;
+    return [app activateWithOptions:0];
+}
+
+// The destination is the app in front, whatever has focus inside it: many
+// apps (browsers, Electron) expose no text field to Accessibility, which
+// used to stop the keyboard from opening at all. Password fields are refused.
 static ACATarget *capture_identity(void) {
     if (!AXIsProcessTrusted()) return NULL;
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
     if (!front || front.processIdentifier == getpid()) return NULL;
-    AXUIElementRef app = AXUIElementCreateApplication(front.processIdentifier);
-    AXUIElementSetMessagingTimeout(app, 0.08);
     ACATarget *target = calloc(1, sizeof(ACATarget));
     target->pid = front.processIdentifier;
-    target->window = (AXUIElementRef)attribute(app, kAXFocusedWindowAttribute);
+    AXUIElementRef app = AXUIElementCreateApplication(front.processIdentifier);
+    AXUIElementSetMessagingTimeout(app, 0.08);
     target->element = (AXUIElementRef)attribute(app, kAXFocusedUIElementAttribute);
     CFRelease(app);
-    if (!target->window || !target->element) {
-        aca_keyboard_target_free(target);
-        return NULL;
-    }
-    AXUIElementSetMessagingTimeout(target->element, 0.08);
-    CFTypeRef role = attribute(target->element, kAXRoleAttribute);
-    CFTypeRef subrole = attribute(target->element, kAXSubroleAttribute);
-    bool text = role && (CFEqual(role, kAXTextFieldRole) || CFEqual(role, kAXTextAreaRole) || CFEqual(role, kAXComboBoxRole));
-    bool secure = subrole && CFEqual(subrole, CFSTR("AXSecureTextField"));
-    if (role) CFRelease(role);
-    if (subrole) CFRelease(subrole);
-    if (!text || secure) {
-        aca_keyboard_target_free(target);
-        return NULL;
+    if (target->element) {
+        AXUIElementSetMessagingTimeout(target->element, 0.08);
+        CFTypeRef subrole = attribute(target->element, kAXSubroleAttribute);
+        bool secure = subrole && CFEqual(subrole, CFSTR("AXSecureTextField"));
+        if (subrole) CFRelease(subrole);
+        if (secure) {
+            aca_keyboard_target_free(target);
+            return NULL;
+        }
     }
     return target;
 }
@@ -85,16 +101,6 @@ void *aca_keyboard_target_capture(void) {
     if (!target) return NULL;
     ACAKeyboardInvalidation *status = [ACAKeyboardInvalidation new];
     target->invalidation = CFBridgingRetain(status);
-    AXUIElementRef app = AXUIElementCreateApplication(target->pid);
-    if (AXObserverCreate(target->pid, focus_changed, &target->observer) != kAXErrorSuccess ||
-        AXObserverAddNotification(target->observer, app, kAXFocusedUIElementChangedNotification, target) != kAXErrorSuccess ||
-        AXObserverAddNotification(target->observer, app, kAXFocusedWindowChangedNotification, target) != kAXErrorSuccess) {
-        CFRelease(app);
-        aca_keyboard_target_free(target);
-        return NULL;
-    }
-    CFRelease(app);
-    CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(target->observer), kCFRunLoopCommonModes);
     NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
     pid_t pid = target->pid;
     target->activationObserver = CFBridgingRetain([center addObserverForName:NSWorkspaceDidActivateApplicationNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
@@ -110,14 +116,13 @@ void *aca_keyboard_target_capture(void) {
     return target;
 }
 
+// Valid while the same app stays in front. Checked every poll, so it makes
+// no Accessibility calls (those can take up to 80 ms each).
 bool aca_keyboard_target_valid(void *raw) {
     ACATarget *target = raw;
     if (!target || ((__bridge ACAKeyboardInvalidation *)target->invalidation).invalidated) return false;
-    ACATarget *current = capture_identity();
-    bool valid = current && target && target->pid == current->pid &&
-        CFEqual(target->window, current->window) && CFEqual(target->element, current->element);
-    aca_keyboard_target_free(current);
-    return valid;
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    return front && front.processIdentifier == target->pid;
 }
 
 bool aca_keyboard_target_send(void *raw, const uint16_t *text, size_t length, uint16_t key) {
@@ -197,4 +202,82 @@ void aca_keyboard_panel_move(const char *title, double x, double y) {
             return;
         }
     }
+}
+
+// While ACA's keyboard is open it has the keyboard focus: the physical
+// arrows, Return/Enter and Esc drive it instead of the app behind it, and a
+// click outside closes it. Other keys pass through untouched.
+static CFMachPortRef key_tap = NULL;
+static bool capturing = false;
+static int key_queue[64];
+static int key_head = 0, key_tail = 0;
+static id click_monitor = nil;
+static bool clicked_outside = false;
+
+static CGEventRef key_tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *context) {
+    (void)proxy; (void)context;
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        if (key_tap && capturing) CGEventTapEnable(key_tap, true);
+        return event;
+    }
+    if (!capturing || (type != kCGEventKeyDown && type != kCGEventKeyUp)) return event;
+    if (CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID) == getpid()) return event;
+    if (CGEventGetFlags(event) & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate)) return event;
+    int code = (int)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+    switch (code) {
+        case 123: case 124: case 125: case 126: case 36: case 76: case 53: break;
+        default: return event;
+    }
+    if (type == kCGEventKeyDown && (key_tail + 1) % 64 != key_head) {
+        key_queue[key_tail] = code;
+        key_tail = (key_tail + 1) % 64;
+    }
+    return NULL;
+}
+
+bool aca_keyboard_capture_keys(bool on) {
+    if (!on) {
+        capturing = false;
+        if (key_tap) CGEventTapEnable(key_tap, false);
+        if (click_monitor) { [NSEvent removeMonitor:click_monitor]; click_monitor = nil; }
+        key_head = key_tail = 0;
+        clicked_outside = false;
+        return true;
+    }
+    if (!key_tap) {
+        CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp);
+        key_tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, key_tap_callback, NULL);
+        if (!key_tap) return false;
+        CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(NULL, key_tap, 0);
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+        CFRelease(source);
+    }
+    key_head = key_tail = 0;
+    clicked_outside = false;
+    capturing = true;
+    CGEventTapEnable(key_tap, true);
+    if (!click_monitor) {
+        // Global monitors only see clicks that go to other apps.
+        click_monitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown
+                                                               handler:^(NSEvent *event) { (void)event; clicked_outside = true; }];
+    }
+    return true;
+}
+
+/// Next captured key code, or -1.
+int aca_keyboard_next_key(void) {
+    if (key_head == key_tail) return -1;
+    int code = key_queue[key_head];
+    key_head = (key_head + 1) % 64;
+    return code;
+}
+
+bool aca_keyboard_take_outside_click(void) {
+    bool clicked = clicked_outside;
+    clicked_outside = false;
+    return clicked;
+}
+
+bool aca_keyboard_self_active(void) {
+    return NSRunningApplication.currentApplication.active;
 }
