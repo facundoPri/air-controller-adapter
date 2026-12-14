@@ -113,7 +113,21 @@ static void place_beside_settings(NSUInteger generation, int attempt) {
     [guide setFrameOrigin:origin];
 }
 
-static void show_guide(NSString *title, NSString *detail, NSString *path) {
+static ACADragIcon *drag_icon(NSString *path, CGFloat width) {
+    NSURL *url = [NSURL fileURLWithPath:path isDirectory:YES];
+    ACADragIcon *icon = [[ACADragIcon alloc] initWithFrame:NSMakeRect(0, 0, width, 104)];
+    icon.url = url;
+    icon.icon = [NSWorkspace.sharedWorkspace iconForFile:path];
+    icon.name = [url.lastPathComponent stringByDeletingPathExtension];
+    icon.toolTip = path;
+    [icon.widthAnchor constraintEqualToConstant:width].active = YES;
+    [icon.heightAnchor constraintEqualToConstant:104].active = YES;
+    return icon;
+}
+
+// `paths` holds one app per line. Apps that belong in the same list are
+// shown side by side so they are dragged in together, never one by one.
+static void show_guide(NSString *title, NSString *detail, NSString *paths) {
     guideGeneration++;
     if (!guide) {
         guide = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 280, 300)
@@ -122,28 +136,35 @@ static void show_guide(NSString *title, NSString *detail, NSString *path) {
                                                defer:NO];
         guide.releasedWhenClosed = NO;
         guide.floatingPanel = YES;
+        // Never take typing from the password prompt macOS shows after a switch.
+        guide.becomesKeyOnlyIfNeeded = YES;
         guide.hidesOnDeactivate = NO;
         guide.level = NSFloatingWindowLevel;
         guide.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
         guide.title = @"ACA permissions";
         guideTarget = [ACAGuideTarget new];
     }
-    NSURL *url = [NSURL fileURLWithPath:path isDirectory:YES];
-    ACADragIcon *icon = [[ACADragIcon alloc] initWithFrame:NSMakeRect(0, 0, 248, 104)];
-    icon.url = url;
-    icon.icon = [NSWorkspace.sharedWorkspace iconForFile:path];
-    icon.name = [url.lastPathComponent stringByDeletingPathExtension];
-    icon.toolTip = path;
-    [icon.widthAnchor constraintEqualToConstant:248].active = YES;
-    [icon.heightAnchor constraintEqualToConstant:104].active = YES;
+    NSMutableArray<NSString *> *apps = [NSMutableArray array];
+    for (NSString *line in [paths componentsSeparatedByString:@"\n"])
+        if (line.length) [apps addObject:line];
+    CGFloat width = apps.count > 1 ? 120 : 248;
+    NSMutableArray<NSView *> *icons = [NSMutableArray array];
+    for (NSString *path in apps) [icons addObject:drag_icon(path, width)];
+    NSStackView *row = [NSStackView stackViewWithViews:icons];
+    row.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    row.spacing = 8;
 
     NSButton *done = [NSButton buttonWithTitle:@"Done" target:guideTarget action:@selector(close:)];
     NSTextField *heading = label(title, [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold], NSColor.labelColor);
     NSTextField *body = label(detail, [NSFont systemFontOfSize:12], NSColor.secondaryLabelColor);
-    NSTextField *hint = label(@"Drag this icon into the list if it is missing, then switch it on.", [NSFont systemFontOfSize:11], NSColor.secondaryLabelColor);
+    NSString *hintText = apps.count > 1
+        ? [NSString stringWithFormat:@"Drag these %lu into the list if they are missing, then switch them all on.", (unsigned long)apps.count]
+        : @"Drag this icon into the list if it is missing, then switch it on.";
+    if (apps.count == 2) hintText = @"Drag these two into the list if they are missing, then switch both on.";
+    NSTextField *hint = label(hintText, [NSFont systemFontOfSize:11], NSColor.secondaryLabelColor);
     for (NSTextField *field in @[heading, body, hint]) field.preferredMaxLayoutWidth = 248;
 
-    NSStackView *stack = [NSStackView stackViewWithViews:@[heading, body, icon, hint, done]];
+    NSStackView *stack = [NSStackView stackViewWithViews:@[heading, body, row, hint, done]];
     stack.orientation = NSUserInterfaceLayoutOrientationVertical;
     stack.alignment = NSLayoutAttributeLeading;
     stack.spacing = 10;
@@ -155,6 +176,7 @@ static void show_guide(NSString *title, NSString *detail, NSString *path) {
     place_beside_settings(guideGeneration, 0);
 }
 
+/// `app_paths`: one app bundle path per line.
 void aca_permission_guide_show(const char *title, const char *detail, const char *app_path) {
     NSString *t = @(title ?: ""), *d = @(detail ?: ""), *p = @(app_path ?: "");
     if (NSThread.isMainThread) { @autoreleasepool { show_guide(t, d, p); } }

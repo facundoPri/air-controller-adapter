@@ -127,6 +127,17 @@ pub fn heading(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
+/// A loading indicator that turns at a constant speed, so it never seems to
+/// pause between turns (the stock spinner eases in and out).
+pub fn spinner(color: u32) -> impl IntoElement {
+    use gpui_kit::component::{IconName, Sizable, spinner::Spinner};
+    Spinner::new()
+        .icon(IconName::LoaderCircle)
+        .ease(linear)
+        .small()
+        .color(rgb(color).into())
+}
+
 /// Coloured status dot.
 pub fn dot(color: u32) -> Div {
     div().size(px(8.)).flex_none().rounded_full().bg(rgb(color))

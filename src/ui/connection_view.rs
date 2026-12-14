@@ -120,6 +120,9 @@ impl StudioApp {
             .flex()
             .flex_col()
             .gap_4()
+            .when_some(self.studio.setup_guide(), |d, guide| {
+                d.child(self.render_setup_step(&guide, true, cx))
+            })
             .child(self.render_remote_card(status, cx))
             .child(self.render_setup_card(status, cx))
             .child(self.render_configuration_card(cx))
@@ -259,15 +262,17 @@ impl StudioApp {
             status.capture_authenticated,
             status.reading_verified,
         );
-        let needs_reader = matches!(
-            status.next_action,
-            Some(
-                SetupAction::AuthorizeReader
-                    | SetupAction::RetryReader
-                    | SetupAction::EnableService
-                    | SetupAction::ApproveService
-            )
-        );
+        // Enabling and approving the service belong to the setup card.
+        let needs_reader = self.studio.setup_guide().is_none()
+            && matches!(
+                status.next_action,
+                Some(
+                    SetupAction::AuthorizeReader
+                        | SetupAction::RetryReader
+                        | SetupAction::EnableService
+                        | SetupAction::ApproveService
+                )
+            );
         let row = |label: &'static str, state: Div, action: Option<AnyElement>| {
             div()
                 .flex()
@@ -290,7 +295,7 @@ impl StudioApp {
             .child(heading("Permissions & reader"))
             .when_some(status.service_error.clone(), |d, error| d.child(caption(error).text_color(rgb(DANGER))))
             .child(caption(
-                if cfg!(feature = "managed-reader") { "ACA and its background ACA Reader are separate entries in Privacy & Security, and each needs its own Input Monitoring. Grant opens the right list and shows the app to drag in. These states update by themselves." } else { "Studio and ACA Capture are separate apps in Privacy & Security; each needs its own Input Monitoring." },
+                if cfg!(feature = "managed-reader") { "ACA and its background ACA Reader are separate entries in Privacy & Security, and each needs its own Input Monitoring." } else { "Studio and ACA Capture are separate apps in Privacy & Security; each needs its own Input Monitoring." },
             ))
             .children(permissions::Grant::ALL.map(|kind| self.permission_row(kind, status, capture, cx)))
             .when(cfg!(feature = "managed-reader"), |d| d.child(row(
@@ -334,7 +339,7 @@ impl StudioApp {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(caption(if cfg!(feature = "managed-reader") { "If ACA stays Not allowed after you switched it on, choose Reopen ACA: macOS applies Input Monitoring to ACA when it starts." } else { "Missing from a list in Settings? Add it with + from the app folder." }))
+                    .child(caption(if cfg!(feature = "managed-reader") { "Setup above asks for each permission in order. These states update by themselves." } else { "Missing from a list in Settings? Add it with + from the app folder." }))
                     .when(cfg!(feature = "managed-reader"), |d| d.child(
                         Button::new("show-internal-reader").label("Show reader").small().ghost()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -403,69 +408,21 @@ impl StudioApp {
             Grant::AppBluetooth => ("Allowed", "Not allowed", "Asked when pairing"),
             _ => ("Allowed", "Not allowed", "Not requested yet"),
         };
+        // Setup asks for each permission once, in order, from the setup card.
+        // Here only Bluetooth, which setup does not cover, keeps a button.
         let action: Option<AnyElement> =
-            if met == Some(true) {
-                None
-            } else if kind == Grant::ReaderInput {
-                (status.capture_authenticated && !status::stopped(status)).then(|| {
-                    let request = capture == Access::Unknown;
-                    Button::new("grant-reader-input")
-                        .label(if request {
-                            "Request access"
-                        } else {
-                            "Grant…"
-                        })
-                        .small()
-                        .primary()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            let result = if request {
-                                this.studio
-                                    .connection_command(ConnectionCommand::RequestReaderInput)
-                            } else {
-                                this.studio.grant(Grant::ReaderInput)
-                            };
-                            this.report("connection", result);
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                })
-            } else if kind == Grant::AppBluetooth && met.is_none() {
-                None
-            } else {
-                let id: &'static str = match kind {
-                    Grant::AppInput => "grant-aca-input",
-                    Grant::AppAccessibility => "grant-aca-accessibility",
-                    _ => "grant-aca-bluetooth",
-                };
-                Some(
-                    div()
-                        .flex()
-                        .gap_1()
-                        .child(Button::new(id).label("Grant…").small().primary().on_click(
-                            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                let result = this.studio.grant(kind);
-                                this.report("connection", result);
-                                cx.notify();
-                            }),
-                        ))
-                        .when(kind == Grant::AppInput && met == Some(false), |d| {
-                            d.child(
-                                Button::new("reopen-aca")
-                                    .label("Reopen ACA")
-                                    .small()
-                                    .ghost()
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        match super::reopen_app() {
-                                            Ok(()) => cx.quit(),
-                                            Err(e) => this.report("connection", Err(e)),
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                        })
-                        .into_any_element(),
-                )
-            };
+            (kind == Grant::AppBluetooth && met == Some(false)).then(|| {
+                Button::new("grant-aca-bluetooth")
+                    .label("Grant…")
+                    .small()
+                    .outline()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        let result = this.studio.grant(kind);
+                        this.report("connection", result);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            });
         div()
             .flex()
             .items_center()

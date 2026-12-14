@@ -29,7 +29,7 @@ pub struct Launcher {
     checked: Option<Instant>,
     waiting: Option<Instant>,
     task: Option<std::thread::JoinHandle<Result<(), String>>>,
-    connected: bool,
+    connected: Option<Instant>,
 }
 impl Launcher {
     pub fn pending(&self) -> bool {
@@ -49,7 +49,15 @@ impl Launcher {
             match setup.advance(service::status()) {
                 Step::Connect => Ok(()),
                 Step::OpenSettings => { service::open_settings(); Ok(()) },
-                Step::Register => service::register(),
+                // macOS registers the service but refuses to run it until
+                // it is approved; that is the approval step, not a failure.
+                Step::Register => match service::register() {
+                    Err(_) if service::status() == Status::RequiresApproval => {
+                        service::open_settings();
+                        Ok(())
+                    }
+                    result => result,
+                },
                 Step::Wait => Err("Service status is unavailable. Check Login Items & Extensions before retrying.".into()),
             }
         }));
@@ -71,12 +79,12 @@ impl Launcher {
         Ok(())
     }
     pub fn start(&mut self, helper: &Path, _socket: &Path) -> Result<(), String> {
-        if self.pending() || self.connected {
+        if self.pending() || self.connected.is_some() {
             return Ok(());
         }
         self.attempted = true;
         verify_packaged_helper(helper)?;
-        self.status = service::status();
+        self.status = service::watch::cached().0;
         if self.status != Status::Enabled {
             return Err("Enable ACA's background service in Connection, then approve it in Login Items & Extensions.".into());
         }
@@ -85,16 +93,11 @@ impl Launcher {
     }
     pub fn authenticated(&mut self) {
         self.waiting = None;
-        self.connected = true;
+        self.connected = Some(Instant::now());
     }
     pub fn poll(&mut self) -> Option<SessionEnd> {
-        if self
-            .checked
-            .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
-        {
-            self.status = service::status();
-            self.checked = Some(Instant::now());
-        }
+        // Never ask smd from here: this runs on the UI thread every 50 ms.
+        (self.status, self.checked) = service::watch::cached();
         if self.task.as_ref().is_some_and(|task| task.is_finished()) {
             let result = self
                 .task
@@ -102,14 +105,18 @@ impl Launcher {
                 .unwrap()
                 .join()
                 .unwrap_or_else(|_| Err("Service setup stopped unexpectedly".into()));
-            self.status = service::status();
-            self.checked = Some(Instant::now());
+            service::watch::refresh();
             if let Err(error) = result {
                 self.last_error = Some(error.clone());
                 return Some(SessionEnd::Failed(error));
             }
         }
-        if self.connected && self.status != Status::Enabled {
+        // Only an answer taken after the reader connected can end its session.
+        if self
+            .connected
+            .is_some_and(|since| self.checked.is_some_and(|at| at > since))
+            && self.status != Status::Enabled
+        {
             self.cancel();
             return Some(SessionEnd::Canceled);
         }
@@ -126,7 +133,7 @@ impl Launcher {
     }
     pub fn cancel(&mut self) {
         self.waiting = None;
-        self.connected = false;
+        self.connected = None;
     }
 }
 // Registration cannot be cancelled while macOS owns an authorization operation.
@@ -154,13 +161,45 @@ pub fn verify_packaged_helper(helper: &Path) -> Result<(), String> {
     if !helper.is_file() {
         return Err("The reader is not an executable file".into());
     }
-    let output = std::process::Command::new("/usr/bin/codesign")
-        .args(["--verify", "--deep", "--strict"])
-        .arg(app)
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !output.status.success() {
+    if !signature_valid(app)? {
         return Err("ACA's signature is invalid. Reinstall the complete signed app.".into());
     }
     Ok(())
+}
+/// `codesign --verify --deep` takes about 100 ms. It ran on the UI thread
+/// each time the reader started, so it is checked once per app path, ahead
+/// of time when possible (see `prepare_signature_check`).
+fn signature_valid(app: &Path) -> Result<bool, String> {
+    static CHECKED: std::sync::Mutex<Option<(PathBuf, bool)>> = std::sync::Mutex::new(None);
+    if let Some((path, valid)) = CHECKED.lock().unwrap().as_ref() {
+        if path == app {
+            return Ok(*valid);
+        }
+    }
+    let valid = std::process::Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(app)
+        .output()
+        .map_err(|e| e.to_string())?
+        .status
+        .success();
+    // Only a pass is remembered; a failure is checked again next time.
+    if valid {
+        *CHECKED.lock().unwrap() = Some((app.to_path_buf(), valid));
+    }
+    Ok(valid)
+}
+/// Verify the running app's signature on a background thread at launch.
+pub fn prepare_signature_check() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(app) = exe.ancestors().nth(3).map(Path::to_path_buf) else {
+        return;
+    };
+    if app.extension().is_some_and(|e| e == "app") {
+        std::thread::spawn(move || {
+            let _ = signature_valid(&app);
+        });
+    }
 }

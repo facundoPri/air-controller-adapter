@@ -8,9 +8,9 @@ Customize your **Motorola Ready For Air Remote MR-01** with a native Mac app bui
 
 ## Keyboard preview
 
-[**Download v0.1.0-preview.6**](https://github.com/facundoPri/air-controller-adapter/releases/tag/v0.1.0-preview.6) · [Release notes](RELEASE_NOTES.md) · [All releases](https://github.com/facundoPri/air-controller-adapter/releases)
+[**Download v0.1.0-preview.7**](https://github.com/facundoPri/air-controller-adapter/releases/tag/v0.1.0-preview.7) · [Release notes](RELEASE_NOTES.md) · [All releases](https://github.com/facundoPri/air-controller-adapter/releases)
 
-Download `ACA-v0.1.0-preview.6-macos-arm64.zip` under **Assets**. The source archives are not applications. This experimental Apple Silicon release includes one **ACA.app**, its embedded managed reader, and the virtual keyboard feature. It replaces the earlier two-app packaging. There are no Intel, Windows or Linux binaries.
+Download `ACA-v0.1.0-preview.7-macos-arm64.zip` under **Assets**. The source archives are not applications. This experimental Apple Silicon release includes one **ACA.app**, its embedded managed reader, and the virtual keyboard feature. It replaces the earlier two-app packaging. There are no Intel, Windows or Linux binaries.
 
 The app is signed with an **Apple Development** certificate, not Developer ID, and is **not notarized**. Gatekeeper may block it. Fresh-machine installation and permission setup have not been validated. The bundle declares macOS 13 as its minimum; earlier macOS versions than the development machine have not been fully tested.
 
@@ -24,25 +24,25 @@ The keyboard implementation and automated tests are available, but native text i
 4. Open ACA. If macOS blocks it, follow [Apple's instructions for opening an app from an unidentified developer](https://support.apple.com/102445): **Open Anyway** in Privacy & Security, then an administrator's password. If **Open Anyway** is unavailable, record the message; do not disable Gatekeeper globally.
    - **If the Dock icon keeps bouncing and no window opens** after Open Anyway and the password, macOS's first security check of ACA is stuck. Restart the Mac, or run `sudo killall syspolicyd` in Terminal (macOS restarts it at once), then open ACA again.
    - Removing quarantine with `xattr -dr com.apple.quarantine ACA.app` does not help while that check is stuck: every launch waits for it. See [issue #10](https://github.com/facundoPri/air-controller-adapter/issues/10).
-5. In **Connection**, choose **Enable ACA** to register the embedded reader. Approve its background service in macOS Login Items & Extensions if requested.
-6. In **Connection → Permissions & reader**, choose **Grant…** next to each entry that is not allowed. ACA opens the exact list in System Settings and floats a small window beside it with the app's icon: switch the entry on, or drag the icon into the list if it is missing. Each state updates by itself and the small window closes once that permission is allowed.
-   - **ACA · Input Monitoring**: ACA sees every remote button while you edit and identify buttons. If it stays Not allowed after you switched it on, choose **Reopen ACA**; macOS applies it when ACA starts.
-   - **ACA Reader · Input Monitoring**: the background reader receives every button so actions and the virtual keyboard run. It is a separate entry, `ACA Reader` inside `ACA.app/Contents/Library/Helpers/`. Choose **Request access** first so macOS lists it.
-   - **ACA · Accessibility**: ACA performs actions, moves the pointer and types. macOS 27 titles this list **Device Control and Data Access**.
-   - **ACA · Bluetooth**: only for **Pair a remote**. Automation may also be requested by AppleScript actions.
+5. Open ACA from Applications. On first run it shows **Setup**: one step at a time, in a fixed order, each with one sentence on what it is for and one button. A step that is already done is skipped, and each step advances by itself when macOS reports the change.
+   - **Move ACA to Applications**: only shown when macOS runs ACA from a temporary copy (App Translocation).
+   - **Enable ACA**: registers the embedded reader. Approve ACA in Login Items & Extensions if macOS asks; ACA Reader then starts by itself.
+   - **Input Monitoring** for ACA and ACA Reader together: one button opens the list, and a small "ACA permissions" window floats beside it with both icons. Switch both on, or drag both icons into the list. macOS applies ACA's own switch only after ACA restarts: choose **Quit & Reopen** in the macOS prompt or **Reopen ACA** in the step, and setup resumes there. ACA Reader is picked up without asking again.
+   - **Accessibility**: actions, the pointer and typing. macOS 27 titles this list **Device Control and Data Access**.
+   - Setup ends with **Done** and **Connect the remote**. **Connection → Permissions & reader** keeps showing each state. Bluetooth is asked when ACA first searches for the remote.
 7. For a new remote, hold **Back + OK** until the LED flashes. Choose **Connection → Pair a remote** to search directly, even when the MR-01 is absent from Bluetooth Settings. **Search again** retries a failed search inside ACA. These controls preserve mappings and macOS pairings while clearing ACA’s previous device selection. Check actual button activity: a BLE link or authenticated reader alone does not establish working capture.
 
-A running reader keeps seeing Input Monitoring as Not allowed after you switch it on. While it reports that, ACA restarts the reader every few seconds so the new state shows up without a manual retry. If it still stays Not allowed, disconnect, wait for cleanup, remove the background service through Diagnostics and enable it again. Avoid repeated permission toggling.
+While searching, ACA shows which step it is on: searching (with the seconds left), opening the Bluetooth connection, then waiting for macOS to show the remote.
 
 ## Use the virtual keyboard
 
 1. In **Buttons**, select a button and the **Normal** or **Air mouse** profile. Assign **Toggle keyboard**; Home or Capture are convenient choices. Assignments save automatically.
 2. Open **Keyboard** settings to choose English or Spanish, QWERTY or alphabetical layout, size and opacity. **Toggle preview** shows a non-typing preview. Drag the panel header to reposition it.
-3. Focus a disposable text field in another app and press the assigned remote button. Alternatively, choose **Test in another app in 5 seconds** and focus that field before the timer expires. Accessibility and an observable destination window/field are required.
-4. The Keyboard profile defaults to arrows for navigation, OK to select, and Back to delete. The opening button closes the keyboard. Pointer clicks are also implemented, with native acceptance still pending.
-5. Return sends once and closes the panel. Tab also sends once and closes; reopen in the next field. Verified continuation after Tab is not implemented. An external target change or unverifiable focus cancels the session.
+3. Bring the app you want to type in to the front and press the assigned remote button. The keyboard opens over that app and has the focus: the remote's arrows and your Mac's arrow keys move between keys, and OK or Return types the key into that app. **Keyboard → Open keyboard** opens it with the mouse; ACA switches back to the app you were using first. Accessibility is required. Password fields are not supported.
+4. The same remote button closes the keyboard, and so do Esc or a click anywhere else. Once it is closed, the arrow keys work normally again.
+5. Return sends once and closes the panel. Tab also sends once and closes; reopen in the next field.
 
-Existing **On-screen keyboard** assignments remain the legacy macOS Accessibility Keyboard action. They are not silently converted; select **Toggle keyboard** to try ACA's own panel. Custom shortcut recording and the full planned shortcut catalog are not part of this preview.
+**On-screen keyboard** was removed. Existing assignments are converted to **Toggle keyboard** on first launch, a backup is written to `config.on-screen-keyboard.backup.json`, and ACA shows a notice. Custom shortcut recording and the full planned shortcut catalog are not part of this preview.
 
 ## Configure buttons
 
@@ -82,10 +82,10 @@ sh script/cargo.sh test --locked
 Build into a new directory with the keyboard explicitly enabled and an available Apple signing certificate:
 
 ```sh
-ACA_VIRTUAL_KEYBOARD=1 ACA_BUILD_ID=v0.1.0-preview.6 \
-READY_AIR_PROFILE=release READY_AIR_DIST="$PWD/dist/preview.6" \
+ACA_VIRTUAL_KEYBOARD=1 ACA_BUILD_ID=v0.1.0-preview.7 \
+READY_AIR_PROFILE=release READY_AIR_DIST="$PWD/dist/preview.7" \
 READY_AIR_SIGN_IDENTITY='<Apple signing identity>' sh script/build_unified.sh
-READY_AIR_DIST="$PWD/dist/preview.6" sh script/package_unified.sh
+READY_AIR_DIST="$PWD/dist/preview.7" sh script/package_unified.sh
 ```
 
 The build refuses to overwrite an existing candidate. Ad-hoc signing cannot enable the managed service. Packaging checks the app and reader signatures, matching build IDs and Apple Silicon architecture, then extracts and verifies the ZIP. It does not install, register or publish anything. The executable supports `--build-info`, `--verify-capture`, `--service-status` and a bounded `--probe-reader` diagnostic that reads reports without executing mappings. Probe builds cannot be packaged for use.

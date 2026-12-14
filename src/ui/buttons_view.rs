@@ -20,6 +20,9 @@ impl StudioApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        if let Some(page) = self.render_setup_page(cx) {
+            return page;
+        }
         if status::landing(status) && !self.offline_editing {
             return self.render_landing(status, cx).into_any_element();
         }
@@ -83,16 +86,20 @@ impl StudioApp {
                 .bg(rgb(PANEL))
                 .border_1()
                 .border_color(rgb(BORDER))
-                .child(
-                    Icon::new(if offline {
-                        IconName::CircleX
-                    } else if pending {
-                        IconName::LoaderCircle
+                .map(|d| {
+                    if pending {
+                        d.child(spinner(WARN))
                     } else {
-                        IconName::Info
-                    })
-                    .text_color(rgb(if pending { WARN } else { MUTED })),
-                )
+                        d.child(
+                            Icon::new(if offline {
+                                IconName::CircleX
+                            } else {
+                                IconName::Info
+                            })
+                            .text_color(rgb(MUTED)),
+                        )
+                    }
+                })
                 .child(
                     div()
                         .flex_1()

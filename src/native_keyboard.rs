@@ -37,7 +37,7 @@ impl Target {
                 });
             }
         }
-        Err("Focus a supported text field in another app. ACA needs Accessibility permission and an observable window and field.".into())
+        Err("Bring the app you want to type in to the front, then open the keyboard. Password fields are not supported.".into())
     }
     pub fn valid(&self) -> bool {
         #[cfg(target_os = "macos")]
@@ -145,4 +145,99 @@ pub fn qa_data_root() -> Result<Option<std::path::PathBuf>, String> {
         }
     }
     Ok(None)
+}
+
+/// A physical key the open keyboard handles itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhysicalKey {
+    Up,
+    Down,
+    Left,
+    Right,
+    Select,
+    Close,
+}
+impl PhysicalKey {
+    fn from_code(code: i32) -> Option<Self> {
+        Some(match code {
+            126 => Self::Up,
+            125 => Self::Down,
+            123 => Self::Left,
+            124 => Self::Right,
+            36 | 76 => Self::Select,
+            53 => Self::Close,
+            _ => return None,
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn aca_keyboard_track_apps();
+    fn aca_keyboard_activate_previous() -> bool;
+    fn aca_keyboard_capture_keys(on: bool) -> bool;
+    fn aca_keyboard_next_key() -> i32;
+    fn aca_keyboard_take_outside_click() -> bool;
+    fn aca_keyboard_self_active() -> bool;
+}
+
+/// Start remembering the last app other than ACA. Call once at launch.
+pub fn track_apps() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        aca_keyboard_track_apps()
+    }
+}
+/// Bring the app used before ACA back to the front.
+pub fn activate_previous_app() -> bool {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        aca_keyboard_activate_previous()
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+/// While on, the physical arrows, Return/Enter and Esc go to ACA's keyboard
+/// and clicks in other apps are noted. False if macOS refused the event tap.
+pub fn capture_keys(on: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        aca_keyboard_capture_keys(on)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = on;
+        false
+    }
+}
+pub fn next_key() -> Option<PhysicalKey> {
+    #[cfg(target_os = "macos")]
+    loop {
+        let code = unsafe { aca_keyboard_next_key() };
+        if code < 0 {
+            return None;
+        }
+        if let Some(key) = PhysicalKey::from_code(code) {
+            return Some(key);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+pub fn take_outside_click() -> bool {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        aca_keyboard_take_outside_click()
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+/// ACA itself is the active app (its window is in front).
+pub fn aca_in_front() -> bool {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        aca_keyboard_self_active()
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
 }

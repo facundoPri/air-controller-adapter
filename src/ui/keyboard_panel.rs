@@ -314,7 +314,8 @@ impl Render for Panel {
             .child(
                 div()
                     .absolute()
-                    .left(px(12.))
+                    // Clear of the window buttons macOS draws at the top left.
+                    .left(px(72.))
                     .top(px(6.))
                     .h(px(30. * self.preferences.scale))
                     .w_full()
@@ -378,7 +379,11 @@ impl StudioApp {
         }
         for request in self.studio.keyboard_control.drain(now) {
             match request.command {
-                Command::Open => self.keyboard_open = Some(request),
+                Command::Open => {
+                    ready_for_air::launch_log::write("keyboard open requested");
+                    self.keyboard_switching = false;
+                    self.keyboard_open = Some(request);
+                }
                 Command::Close => {
                     self.dismiss_keyboard(cx);
                     self.studio
@@ -395,8 +400,9 @@ impl StudioApp {
             }
         }
         if let Some(request) = self.keyboard_open {
-            if now.saturating_duration_since(request.at) >= Duration::from_millis(500) {
+            if now.saturating_duration_since(request.at) >= Duration::from_millis(1500) {
                 self.keyboard_open = None;
+                ready_for_air::launch_log::write("keyboard open failed: timed out");
                 self.studio
                     .keyboard_control
                     .cancel(Some("Keyboard opening timed out".into()));
@@ -405,15 +411,29 @@ impl StudioApp {
                 .keyboard_control
                 .ready_to_open(request.generation)
             {
-                self.keyboard_open = None;
-                match self.open_keyboard(false, request.generation, cx) {
-                    Ok(()) => {}
-                    Err(error) => self.studio.keyboard_control.cancel(Some(error)),
+                // It types where you were working: with ACA's own window in
+                // front, bring the previous app back first, then open.
+                if native_keyboard::aca_in_front() && !self.keyboard_switching {
+                    self.keyboard_switching = native_keyboard::activate_previous_app();
+                }
+                if !(self.keyboard_switching && native_keyboard::aca_in_front()) {
+                    self.keyboard_open = None;
+                    self.keyboard_switching = false;
+                    match self.open_keyboard(false, request.generation, cx) {
+                        Ok(()) => ready_for_air::launch_log::write("keyboard opened"),
+                        Err(error) => {
+                            ready_for_air::launch_log::write(&format!(
+                                "keyboard open failed: {error}"
+                            ));
+                            self.studio.keyboard_control.cancel(Some(error));
+                        }
+                    }
                 }
             } else if self.studio.keyboard_control.snapshot().generation != request.generation {
                 self.keyboard_open = None;
             }
         }
+        self.keyboard_focus(now, cx);
         if let Some((handle, entity)) = &self.keyboard_panel {
             let _ = handle.update(cx, |_, w, cx| {
                 entity.update(cx, |panel, cx| panel.refresh(w, cx))
@@ -427,6 +447,68 @@ impl StudioApp {
     fn dismiss_keyboard(&mut self, cx: &mut Context<Self>) {
         if let Some((handle, _)) = self.keyboard_panel.take() {
             let _ = handle.update(cx, |_, w, _| w.remove_window());
+        }
+        self.release_keys();
+    }
+    fn release_keys(&mut self) {
+        self.keyboard_keys_failed = false;
+        if std::mem::take(&mut self.keyboard_keys) {
+            native_keyboard::capture_keys(false);
+        }
+    }
+    /// While the keyboard is open it has the focus: physical arrows move,
+    /// Return types the selected key, Esc or a click elsewhere closes it.
+    fn keyboard_focus(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let live = self
+            .keyboard_panel
+            .as_ref()
+            .is_some_and(|(_, entity)| !entity.read(cx).preview)
+            && self.studio.keyboard_control.snapshot().phase == Phase::Visible;
+        if !live {
+            self.release_keys();
+            return;
+        }
+        if !self.keyboard_keys && !self.keyboard_keys_failed {
+            self.keyboard_keys = native_keyboard::capture_keys(true);
+            if !self.keyboard_keys {
+                // Tried once per opening; the panel still works by mouse.
+                self.keyboard_keys_failed = true;
+                ready_for_air::launch_log::write("keyboard arrow capture unavailable");
+            }
+        }
+        if native_keyboard::take_outside_click() {
+            self.studio.keyboard_control.cancel(None);
+            return;
+        }
+        let Some((handle, entity)) = self.keyboard_panel.clone() else {
+            return;
+        };
+        let generation = entity.read(cx).generation;
+        while let Some(key) = native_keyboard::next_key() {
+            let action = match key {
+                native_keyboard::PhysicalKey::Close => {
+                    self.studio.keyboard_control.cancel(None);
+                    return;
+                }
+                native_keyboard::PhysicalKey::Up => KeyboardAction::Up,
+                native_keyboard::PhysicalKey::Down => KeyboardAction::Down,
+                native_keyboard::PhysicalKey::Left => KeyboardAction::Left,
+                native_keyboard::PhysicalKey::Right => KeyboardAction::Right,
+                native_keyboard::PhysicalKey::Select => KeyboardAction::Select,
+            };
+            self.physical_press = self.physical_press.wrapping_add(1);
+            let request = Request {
+                generation,
+                command: Command::Action {
+                    action,
+                    // Remote presses count up from zero; keep physical ones apart.
+                    press: u64::MAX - self.physical_press,
+                },
+                at: now,
+            };
+            let _ = handle.update(cx, |_, w, cx| {
+                entity.update(cx, |panel, cx| panel.command(request, w, cx))
+            });
         }
     }
     fn open_keyboard(
@@ -559,7 +641,7 @@ impl StudioApp {
                 }))
         };
         div().size_full().p_8().flex().flex_col().gap_4().child(div().text_2xl().child("Keyboard"))
-            .child(caption("Compact input for searches. Assign Toggle keyboard to Home or Capture in Normal or Air mouse. The opener always closes the panel, even on OK or an arrow."))
+            .child(caption("Compact input for searches. Assign Toggle keyboard to a button in Normal or Air mouse; pressing it again closes the keyboard."))
             .child(div().flex().gap_2().child(layout("QWERTY",KeyboardLayout::Qwerty,cx)).child(layout("Alphabetical",KeyboardLayout::Alphabetical,cx)))
             .child(div().flex().gap_2().child(language("English",KeyboardLanguage::English,cx)).child(language("Spanish",KeyboardLanguage::Spanish,cx)))
             .child(div().flex().items_center().gap_3().child(format!("Size {:.0}%",p.scale*100.)).children([("Smaller",-0.1f32),("Larger",0.1)].into_iter().map(|(label,delta)|Button::new(label).label(label).outline().on_click(cx.listener(move|s,_,_,cx|{let mut p=s.studio.config.keyboard.clone();p.scale=(p.scale+delta).clamp(0.7,1.5);s.save_keyboard_preferences(p);s.dismiss_keyboard(cx);cx.notify();})))))
@@ -568,13 +650,14 @@ impl StudioApp {
                 .child(Button::new("keyboard-preview").label("Toggle preview").primary().on_click(cx.listener(|s,_,_,cx|{if s.keyboard_panel.is_some(){s.dismiss_keyboard(cx);}else{let result=s.open_keyboard(true,0,cx).map(|_|"Preview does not type".into());s.report("keyboard",result);}cx.notify();})))
                 .child(Button::new("keyboard-reset-position").label("Reset position").outline().on_click(cx.listener(|s,_,_,cx|{let mut p=s.studio.config.keyboard.clone();p.position=None;s.save_keyboard_preferences(p);s.dismiss_keyboard(cx);cx.notify();})))
                 .child(Button::new("keyboard-reset-preferences").label("Reset keyboard preferences").outline().on_click(cx.listener(|s,_,_,cx|{s.save_keyboard_preferences(Default::default());s.dismiss_keyboard(cx);cx.notify();}))))
-            .child(Button::new("keyboard-test-target").label("Test in another app in 5 seconds").outline().on_click(cx.listener(|s,_,_,cx| {
+            .child(Button::new("keyboard-open").label("Open keyboard").primary().on_click(cx.listener(|s,_,_,cx| {
                 s.dismiss_keyboard(cx);
-                s.studio.keyboard_control.cancel(None);
-                s.keyboard_test_due=Some((Instant::now()+Duration::from_secs(5),s.studio.keyboard_control.snapshot().generation));
-                s.report("keyboard",Ok("Focus a disposable text field in another app. The test keyboard opens in 5 seconds and can type there.".into()));cx.notify();
+                let result = s.studio.keyboard_control.toggle(None, Instant::now())
+                    .map(|_| "Opening over the app you used last. Arrows move, Return types, Esc or a click elsewhere closes it.".into());
+                s.report("keyboard", result);
+                cx.notify();
             })))
-            .child(caption("Return sends once and closes. Tab sends once and closes until safe field-transition attribution is available. Changing the target closes the keyboard. Accessibility is required for typing. Preview never inserts text."))
+            .child(caption("While open, the keyboard has the focus: the remote's arrows and your Mac's arrow keys move between keys, OK or Return types the key into the app you were using. Press the same remote button again, press Esc or click anywhere else to close it. Return and Tab type once and close. Accessibility is required for typing. Preview never inserts text."))
             .child(caption(self.message("keyboard").map(|m|m.0.clone()).unwrap_or_default()))
     }
 }

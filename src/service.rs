@@ -192,6 +192,64 @@ mod mac {
 #[cfg(target_os = "macos")]
 pub use mac::*;
 
+/// `SMAppService.status` is a synchronous XPC round trip to smd. On the
+/// owner's Mac it blocked ACA's UI thread for about 80 ms once a second,
+/// which made every loading animation stutter. One watcher thread asks
+/// instead; the UI reads its last answer and when it was taken.
+#[cfg(target_os = "macos")]
+pub mod watch {
+    use super::Status;
+    use std::{
+        sync::{Condvar, Mutex, OnceLock},
+        time::{Duration, Instant},
+    };
+    struct Shared {
+        last: Mutex<(Status, Option<Instant>, bool)>,
+        wake: Condvar,
+    }
+    fn shared() -> &'static Shared {
+        static SHARED: OnceLock<Shared> = OnceLock::new();
+        SHARED.get_or_init(|| {
+            std::thread::Builder::new()
+                .name("aca-service-status".into())
+                .spawn(|| {
+                    loop {
+                        let shared = shared();
+                        // Clear a pending refresh first and stamp the time the
+                        // question was asked, so an answer that was already
+                        // in flight never looks newer than a later event.
+                        shared.last.lock().unwrap().2 = false;
+                        let asked = Instant::now();
+                        let status = super::status();
+                        let mut last = shared.last.lock().unwrap();
+                        last.0 = status;
+                        last.1 = Some(asked);
+                        let _ = shared
+                            .wake
+                            .wait_timeout_while(last, Duration::from_secs(1), |l| !l.2)
+                            .unwrap();
+                    }
+                })
+                .expect("service status thread");
+            Shared {
+                last: Mutex::new((Status::Unknown, None, false)),
+                wake: Condvar::new(),
+            }
+        })
+    }
+    /// The last observed status and when it was observed; never blocks on smd.
+    pub fn cached() -> (Status, Option<Instant>) {
+        let last = shared().last.lock().unwrap();
+        (last.0, last.1)
+    }
+    /// Ask again now, e.g. after registering or removing the service.
+    pub fn refresh() {
+        let shared = shared();
+        shared.last.lock().unwrap().2 = true;
+        shared.wake.notify_all();
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub fn command(command: &str) -> Result<String, String> {
     match command {
