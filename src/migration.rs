@@ -91,7 +91,7 @@ impl Migration {
                     &root,
                     crate::service::legacy_status,
                     crate::service::unregister_legacy,
-                    forget_old_reader_permissions,
+                    || forget_old_reader_permissions(&root),
                 );
                 this.running.store(false, Ordering::Release);
             })
@@ -138,16 +138,80 @@ impl Migration {
 /// They belong to an identity nothing runs as any more. ACA's own entries
 /// are left alone.
 #[cfg(target_os = "macos")]
-pub fn forget_old_reader_permissions() -> Result<(), String> {
-    let output = std::process::Command::new("/usr/bin/tccutil")
-        .args(["reset", "All", OLD_READER_ID])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+pub fn forget_old_reader_permissions(root: &Path) -> Result<(), String> {
+    const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+    forget_with(
+        root,
+        || {
+            let output = std::process::Command::new("/usr/bin/tccutil")
+                .args(["reset", "All", OLD_READER_ID])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if output.status.success() {
+                Ok(())
+            } else {
+                Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+            }
+        },
+        |app, register| {
+            let _ = std::process::Command::new(LSREGISTER)
+                .arg(if register { "-f" } else { "-u" })
+                .arg(app)
+                .output();
+        },
+    )
+}
+
+/// `tccutil` only resets an identifier macOS can resolve to an app. An
+/// update replaces ACA.app in place, so the old helper inside it is gone and
+/// its row stays behind, hidden but still granted. When the first reset
+/// cannot resolve the identifier, register a placeholder app with the old
+/// identifier just long enough to reset it, then remove the placeholder.
+pub fn forget_with(
+    root: &Path,
+    reset: impl Fn() -> Result<(), String>,
+    register: impl Fn(&Path, bool),
+) -> Result<(), String> {
+    let first = match reset() {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+    let dir = root.join(".old-reader");
+    let app = dir.join("ACA Reader.app");
+    let result = write_placeholder(&app).and_then(|()| {
+        register(&app, true);
+        let result = reset();
+        register(&app, false);
+        result
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    result.map_err(|second| format!("{first}; with a placeholder: {second}"))
+}
+
+fn write_placeholder(app: &Path) -> Result<(), String> {
+    let macos = app.join("Contents/MacOS");
+    std::fs::create_dir_all(&macos).map_err(|e| e.to_string())?;
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>{OLD_READER_ID}</string>
+<key>CFBundleName</key><string>ACA Reader</string>
+<key>CFBundleExecutable</key><string>placeholder</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+"#
+    );
+    std::fs::write(app.join("Contents/Info.plist"), plist).map_err(|e| e.to_string())?;
+    let exe = macos.join("placeholder");
+    std::fs::write(&exe, "#!/bin/sh\n").map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -238,6 +302,47 @@ mod tests {
         // A second run (Remove old reader) can still succeed.
         m.run(&root, || Status::RequiresApproval, || Ok(()), || Ok(()));
         assert_eq!(m.state(), Legacy::Gone);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_old_entry_whose_app_is_gone_is_reset_through_a_placeholder() {
+        let root = root();
+        let app = root.join(".old-reader/ACA Reader.app");
+        let registered = std::cell::RefCell::new(Vec::new());
+        let result = forget_with(
+            &root,
+            || {
+                // tccutil resolves the identifier only while the placeholder is registered.
+                let plist = std::fs::read_to_string(app.join("Contents/Info.plist"));
+                match (plist, registered.borrow().last()) {
+                    (Ok(plist), Some((_, true))) if plist.contains(OLD_READER_ID) => Ok(()),
+                    _ => Err("No such bundle identifier".into()),
+                }
+            },
+            |path, on| registered.borrow_mut().push((path.to_path_buf(), on)),
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            *registered.borrow(),
+            vec![(app.clone(), true), (app.clone(), false)]
+        );
+        assert!(!root.join(".old-reader").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_resolvable_old_entry_needs_no_placeholder() {
+        let root = root();
+        let registered = Cell::new(false);
+        assert_eq!(
+            forget_with(&root, || Ok(()), |_, _| registered.set(true)),
+            Ok(())
+        );
+        assert!(!registered.get());
+        let failed = forget_with(&root, || Err("denied".into()), |_, _| {});
+        assert_eq!(failed, Err("denied; with a placeholder: denied".into()));
+        assert!(!root.join(".old-reader").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 }
