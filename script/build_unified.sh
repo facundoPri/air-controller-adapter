@@ -64,6 +64,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>NSBluetoothPeripheralUsageDescription</key><string>Discover and connect your Motorola Ready For Air Remote.</string>
 <key>NSAppleEventsUsageDescription</key><string>Run the actions and AppleScripts you assigned to buttons.</string>
 <key>ACAReaderBuild</key><string>$ACA_BUILD_ID</string>
+<key>ACASourceCommit</key><string>$(git rev-parse HEAD)</string>
 <key>SUFeedURL</key><string>$FEED_URL</string>
 <key>SUPublicEDKey</key><string>$PUBLIC_ED_KEY</string>
 <key>SUEnableAutomaticChecks</key><false/>

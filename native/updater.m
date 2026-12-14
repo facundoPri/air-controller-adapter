@@ -3,11 +3,16 @@
 // the first check, and Info.plist turns automatic checks, automatic installs
 // and system profiling off (script/build_unified.sh). Sparkle owns the whole
 // session: checking, errors, download, install and relaunch.
-#import <Foundation/Foundation.h>
-#import <objc/message.h>
+#import <AppKit/AppKit.h>
 
-static id Controller;
-static BOOL Failed;
+// The two Sparkle selectors ACA uses; the class is looked up at run time, so
+// nothing links against Sparkle.
+@interface SPUStandardUpdaterController : NSObject
+- (instancetype)initWithStartingUpdater:(BOOL)startUpdater updaterDelegate:(id)updaterDelegate userDriverDelegate:(id)userDriverDelegate;
+- (void)checkForUpdates:(id)sender;
+@end
+
+static SPUStandardUpdaterController *Controller;
 
 static NSString *framework_path(void) {
     NSString *frameworks = NSBundle.mainBundle.privateFrameworksPath;
@@ -27,21 +32,20 @@ bool aca_updater_available(void) {
 // one is in flight and brings its window forward instead.
 void aca_updater_check(void) {
     @autoreleasepool {
-        if (!Controller && !Failed) {
+        if (!Controller) {
             NSError *error = nil;
             NSBundle *sparkle = [NSBundle bundleWithPath:framework_path()];
             Class controller = [sparkle loadAndReturnError:&error] ? NSClassFromString(@"SPUStandardUpdaterController") : Nil;
             if (!controller) {
                 NSLog(@"ACA: cannot load Sparkle: %@", error);
-                Failed = YES;
+                NSAlert *alert = [NSAlert new];
+                alert.messageText = @"ACA cannot check for updates";
+                alert.informativeText = @"Its update component did not load. Download the latest ACA from GitHub releases.";
+                [alert runModal];
                 return;
             }
-            // - (instancetype)initWithStartingUpdater:(BOOL)startUpdater
-            //     updaterDelegate:(id)updaterDelegate userDriverDelegate:(id)userDriverDelegate
-            Controller = ((id (*)(id, SEL, BOOL, id, id))objc_msgSend)(
-                [controller alloc], @selector(initWithStartingUpdater:updaterDelegate:userDriverDelegate:), YES, nil, nil);
+            Controller = [[controller alloc] initWithStartingUpdater:YES updaterDelegate:nil userDriverDelegate:nil];
         }
-        // - (IBAction)checkForUpdates:(id)sender
-        if (Controller) ((void (*)(id, SEL, id))objc_msgSend)(Controller, @selector(checkForUpdates:), nil);
+        [Controller checkForUpdates:nil];
     }
 }

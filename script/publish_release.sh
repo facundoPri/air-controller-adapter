@@ -63,8 +63,10 @@ unzip -p "$source_zip" ACA/ACA.app/Contents/Info.plist > "$plist" || fail "$sour
 value() { plutil -extract "$1" raw "$plist"; }
 [[ "$(value CFBundleShortVersionString)" == "$version" && "$(value CFBundleVersion)" == "$build" ]] \
   || fail "$source_zip is not version $version (bundle $build); rebuild it from this checkout"
-public_key="$(value SUPublicEDKey)"
+public_key="$(value SUPublicEDKey 2>/dev/null)" || fail "the app has no SUPublicEDKey"
 if [[ -z "$test_dir" ]]; then
+  [[ "$(value ACASourceCommit 2>/dev/null)" == "$(git rev-parse HEAD)" ]] \
+    || fail "the ZIP was not built from this commit ($(git rev-parse --short HEAD)); rebuild it"
   [[ "$(value ACAReaderBuild)" == "$tag" ]] || fail "build it with ACA_BUILD_ID=$tag"
   [[ "$(value SUFeedURL)" == "$feed_url" ]] || fail "the app reads another feed ($(value SUFeedURL)); rebuild without ACA_FEED_URL"
   [[ "$("$sparkle/bin/generate_keys" -p --account "$account")" == "$public_key" ]] \
@@ -75,7 +77,7 @@ fi
 notes="$work/notes.md"
 awk 'NR > 1 && /^# v/ { exit } { print }' RELEASE_NOTES.md > "$notes"
 title="$(head -n 1 "$notes" | sed 's/^# //')"
-[[ "$title" == "$tag"* ]] || fail "RELEASE_NOTES.md must start with the $tag section"
+[[ "$title" == "$tag" || "$title" == "$tag "* ]] || fail "RELEASE_NOTES.md must start with the $tag section"
 
 # The current feed, which versions only extend.
 mkdir "$work/feed"
@@ -89,7 +91,7 @@ elif git fetch --quiet origin "refs/heads/$feed_branch" 2>/dev/null; then
 fi
 if [[ -f "$work/feed/appcast.xml" ]]; then
   highest="$(grep -o '<sparkle:version>[0-9]*</sparkle:version>' "$work/feed/appcast.xml" \
-    | grep -o '[0-9]*' | sort -n | tail -n 1)"
+    | grep -o '[0-9]*' | sort -n | tail -n 1 || true)"
   if grep -qF "<sparkle:version>$build</sparkle:version>" "$work/feed/appcast.xml"; then
     echo "the feed already lists $tag (bundle $build)"
   elif [[ -n "$highest" ]] && ((build <= highest)); then
@@ -98,10 +100,17 @@ if [[ -f "$work/feed/appcast.xml" ]]; then
 fi
 
 # 2. Sign the update ZIP and the feed. generate_appcast keeps the feed's
-# other items.
-if [[ ! -f "$update_zip" ]]; then
-  ditto -x -k "$source_zip" "$work/app"
-  codesign --verify --deep --strict "$work/app/ACA/ACA.app"
+# other items (--maximum-versions 0). An update ZIP from an earlier run is
+# reused only if it holds the same signed app, so a re-run uploads the same
+# bytes.
+cdhash() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
+ditto -x -k "$source_zip" "$work/app"
+codesign --verify --deep --strict "$work/app/ACA/ACA.app"
+if [[ -f "$update_zip" ]]; then
+  ditto -x -k "$update_zip" "$work/update"
+  [[ "$(cdhash "$work/update/ACA.app")" == "$(cdhash "$work/app/ACA/ACA.app")" ]] \
+    || fail "$update_zip holds another build; delete it and run again"
+else
   ditto --noextattr --norsrc -c -k --keepParent "$work/app/ACA/ACA.app" "$work/$update_name"
   mv "$work/$update_name" "$update_zip"
 fi
@@ -114,6 +123,7 @@ download_prefix="${ACA_TEST_DOWNLOAD_URL:-https://github.com/$repo/releases/down
   --link "https://github.com/$repo/releases" \
   --embed-release-notes \
   --maximum-deltas 0 \
+  --maximum-versions 0 \
   "$work/feed"
 signature="$(awk -v build="$build" -v zip="$update_name" '
   /<item>/ { item = "" } { item = item $0 "\n" }
@@ -136,8 +146,11 @@ fi
 head="$(git rev-parse HEAD)"
 git diff --quiet HEAD -- || fail "commit or discard local changes first"
 [[ -n "$(git branch -r --contains "$head")" ]] || fail "push $head first"
+remote_tag="$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f 1)"
+[[ -z "$remote_tag" || "$remote_tag" == "$head" ]] || fail "tag $tag exists on another commit"
 if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
-  [[ "$(git ls-remote origin "refs/tags/$tag" | cut -f 1)" == "$head" ]] || fail "tag $tag is not this commit"
+  [[ "$remote_tag" == "$head" ]] \
+    || fail "release $tag exists without its tag (an interrupted draft?); delete the draft and run again"
   assets="$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name')"
   for file in "$work/$zip_name" "$work/feed/$update_name"; do
     if grep -qxF "$(basename "$file")" <<<"$assets"; then
