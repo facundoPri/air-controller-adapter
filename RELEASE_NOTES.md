@@ -1,13 +1,76 @@
-# Unreleased — Permission setup
+# v0.1.0-preview.6 — Permission setup
 
-Not published yet.
+ACA now guides each permission from inside the app and notices a reader grant by itself. This build also logs enough to diagnose missing remote buttons from a single test. The virtual keyboard and the embedded managed reader remain enabled.
 
-- **Connection → Permissions & reader** lists ACA's Input Monitoring, ACA Reader's Input Monitoring, Accessibility and Bluetooth, each with what it is for. **Grant…** opens the exact Settings list and floats a small window beside it with the app's icon to drag in. States update by themselves and the window closes once allowed.
-- A running reader keeps seeing Input Monitoring as Not allowed after it is switched on. ACA now restarts the reader every few seconds while it says so. The reader exits after such a session and launchd starts a fresh one (`ThrottleInterval` 1). Remove the old service and enable the new one when upgrading.
-- ACA · Input Monitoring offers **Reopen ACA**, because macOS applies that grant when ACA starts.
-- When identifying a button sees only pointer reports, ACA says so instead of a generic timeout.
-- `~/Library/Logs/ACA/ACA.log` records permission changes per process, the first report of each type and which process received it, identification results and each remote button routed to an action.
-- README: Gatekeeper recovery when the first launch stays stuck (`sudo killall syspolicyd` or restart), and the download link now points to preview.5.
+## Changes
+
+- **Connection → Permissions & reader** lists four permissions, each with what it is for. Each state updates by itself.
+  - **ACA · Input Monitoring**: ACA sees every remote button while you edit and identify buttons.
+  - **ACA Reader · Input Monitoring**: the background reader receives every button so actions and the virtual keyboard run.
+  - **ACA · Accessibility**: actions, the pointer and typing. On macOS 27 this list is called **Device Control and Data Access**.
+  - **ACA · Bluetooth**: only for **Pair a remote**.
+- **Grant…** opens the exact list in System Settings. A small "ACA permissions" window floats beside it with the right app's icon (ACA or ACA Reader). Switch the entry on, or drag the icon into the list if it is missing. The window closes once the permission is allowed.
+- A running reader keeps seeing Input Monitoring as Not allowed after you switch it on. ACA now restarts the reader until the new state shows up. It retries after 5 seconds, then less often, up to once a minute. **Grant…** or **Request access** restarts that cycle. No manual Retry and no service removal are needed.
+- **Reopen ACA** on the ACA · Input Monitoring row: macOS applies that grant when ACA starts.
+- If identifying a button receives only pointer reports, ACA says so instead of a generic timeout.
+- `~/Library/Logs/ACA/ACA.log` now records:
+  - each permission change, by process;
+  - the first report of each kind and which process received it;
+  - identification results;
+  - each remote button routed to an action, with the action's type only. Shortcuts, scripts and commands are never logged.
+- README: Gatekeeper recovery for a first launch that stays stuck ([#10](https://github.com/facundoPri/air-controller-adapter/issues/10)).
+
+## Install
+
+1. Back up `~/Library/Application Support/ReadyForAirLab/`. Configuration remains v3.
+2. If an older ACA is installed:
+   - Choose **Disconnect** and wait.
+   - Choose **Connection → Diagnostics → Remove background service** and wait for success.
+   - Quit ACA, then move the old app aside.
+
+   This build's reader service is new, so the old one must be removed.
+3. Download `ACA-v0.1.0-preview.6-macos-arm64.zip`, extract it, and move the complete `ACA.app` to Applications.
+4. Open ACA. It is signed with Apple Development, not Developer ID, and is not notarized:
+   - macOS shows "ACA Not Opened". Choose **Done**.
+   - In **System Settings → Privacy & Security**, choose **Open Anyway** next to "ACA was blocked", then **Open Anyway** again.
+   - Enter an administrator's password or use Touch ID. Until you do, macOS keeps ACA suspended and no window opens. The prompt may be behind System Settings.
+5. **If the Dock icon keeps bouncing** after Open Anyway and the password, macOS's first Gatekeeper check is stuck and every launch waits for it. Run `sudo killall syspolicyd` in Terminal (macOS restarts it at once), or restart the Mac, then open ACA again.
+   - Removing quarantine with `xattr -dr com.apple.quarantine ACA.app` does not help while that check is pending.
+   - If the window still does not open, send `~/Library/Logs/ACA/ACA.log` if it exists and the output of `spctl -a -vv /Applications/ACA.app`.
+6. Choose **Connection → Enable ACA** and approve it in Login Items & Extensions if asked.
+7. In **Connection → Permissions & reader**, choose **Grant…** on every row that is not allowed. For ACA Reader, choose **Request access** first so macOS lists it.
+
+## What to test
+
+Send `~/Library/Logs/ACA/ACA.log`, the **Activity → Export** (review it first) and short notes on each step.
+
+1. **Permissions.** For each row, after **Grant…**:
+   - Did Settings open on the right list?
+   - Did the small window appear beside it?
+   - Did the row turn **Allowed** by itself, and did the window close?
+
+   ACA Reader should turn Allowed within about 10 seconds without Retry. Note any row that needed **Reopen ACA**.
+2. **Buttons, test A.** With the remote connected as usual:
+   - In **Buttons**, identify **Home, Back, Up, OK, Volume +** and **Apps**.
+   - Note which ones fail and the message shown. One that starts with "Only pointer reports arrived" matters most.
+3. **Buttons, test B**, only if non-pointer buttons failed in A:
+   - In **System Settings → Bluetooth**, note whether **ReadyForAirRemote** is listed under My Devices.
+   - If it is not listed, hold **Back + OK** until the LED flashes and connect it from **Bluetooth Settings**, not from ACA. Repeat test A.
+4. **Keyboard.**
+   - Assign **Toggle keyboard** to **Home** in the Normal profile.
+   - Click into an empty TextEdit document and press Home on the remote. ACA's keyboard should open.
+
+## Validation and remaining limits
+
+- Automated tests pass with every feature set.
+- Verified in a clean macOS 27.2.1 virtual machine:
+  - **Grant…** opens Input Monitoring and Device Control and Data Access, and shows the floating window beside Settings.
+  - Dragging its icon onto the list starts macOS's add flow (administrator password).
+- **Not verified:**
+  - the automatic **Allowed** transition after a real grant;
+  - the reader restart, which needs an approved service;
+  - anything that involves an MR-01. The virtual machine has no Bluetooth or remote.
+- **Missing buttons: leading hypothesis.** Remotes paired through ACA's **Pair a remote** may deliver only pointer reports, because ACA connects without pairing the remote in macOS. Test B checks this.
 
 ---
 

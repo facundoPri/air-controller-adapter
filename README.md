@@ -8,9 +8,9 @@ Customize your **Motorola Ready For Air Remote MR-01** with a native Mac app bui
 
 ## Keyboard preview
 
-[**Download v0.1.0-preview.5**](https://github.com/facundoPri/air-controller-adapter/releases/tag/v0.1.0-preview.5) · [Release notes](RELEASE_NOTES.md) · [All releases](https://github.com/facundoPri/air-controller-adapter/releases)
+[**Download v0.1.0-preview.6**](https://github.com/facundoPri/air-controller-adapter/releases/tag/v0.1.0-preview.6) · [Release notes](RELEASE_NOTES.md) · [All releases](https://github.com/facundoPri/air-controller-adapter/releases)
 
-Download `ACA-v0.1.0-preview.5-macos-arm64.zip` under **Assets**. The source archives are not applications. This experimental Apple Silicon release includes one **ACA.app**, its embedded managed reader, and the virtual keyboard feature. It replaces the earlier two-app packaging. There are no Intel, Windows or Linux binaries.
+Download `ACA-v0.1.0-preview.6-macos-arm64.zip` under **Assets**. The source archives are not applications. This experimental Apple Silicon release includes one **ACA.app**, its embedded managed reader, and the virtual keyboard feature. It replaces the earlier two-app packaging. There are no Intel, Windows or Linux binaries.
 
 The app is signed with an **Apple Development** certificate, not Developer ID, and is **not notarized**. Gatekeeper may block it. Fresh-machine installation and permission setup have not been validated. The bundle declares macOS 13 as its minimum; earlier macOS versions than the development machine have not been fully tested.
 
@@ -82,10 +82,10 @@ sh script/cargo.sh test --locked
 Build into a new directory with the keyboard explicitly enabled and an available Apple signing certificate:
 
 ```sh
-ACA_VIRTUAL_KEYBOARD=1 ACA_BUILD_ID=v0.1.0-preview.5 \
-READY_AIR_PROFILE=release READY_AIR_DIST="$PWD/dist/preview.5" \
+ACA_VIRTUAL_KEYBOARD=1 ACA_BUILD_ID=v0.1.0-preview.6 \
+READY_AIR_PROFILE=release READY_AIR_DIST="$PWD/dist/preview.6" \
 READY_AIR_SIGN_IDENTITY='<Apple signing identity>' sh script/build_unified.sh
-READY_AIR_DIST="$PWD/dist/preview.5" sh script/package_unified.sh
+READY_AIR_DIST="$PWD/dist/preview.6" sh script/package_unified.sh
 ```
 
 The build refuses to overwrite an existing candidate. Ad-hoc signing cannot enable the managed service. Packaging checks the app and reader signatures, matching build IDs and Apple Silicon architecture, then extracts and verifies the ZIP. It does not install, register or publish anything. The executable supports `--build-info`, `--verify-capture`, `--service-status` and a bounded `--probe-reader` diagnostic that reads reports without executing mappings. Probe builds cannot be packaged for use.
