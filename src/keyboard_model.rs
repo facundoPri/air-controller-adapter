@@ -159,6 +159,8 @@ pub fn keyboard_screen(
     });
     by_window
         .or_else(|| pointer.and_then(|p| screens.iter().position(|s| s.full.contains(p))))
+        // The primary screen holds the origin of global coordinates.
+        .or_else(|| screens.iter().position(|s| s.full.contains((0., 0.))))
         .or((!screens.is_empty()).then_some(0))
 }
 
@@ -355,6 +357,10 @@ mod tests {
             Some(1)
         );
         assert_eq!(keyboard_screen(&screens, None, None), Some(0));
+        // Without window or pointer, the primary screen (holding the global
+        // origin) wins even when macOS lists another screen first.
+        let reversed = vec![screens[1], screens[0]];
+        assert_eq!(keyboard_screen(&reversed, None, None), Some(1));
         assert_eq!(keyboard_screen(&[], None, Some((0., 0.))), None);
     }
 

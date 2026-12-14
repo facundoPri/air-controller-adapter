@@ -132,6 +132,69 @@ pub fn front_window() -> Option<(f64, f64, f64, f64)> {
     }
 }
 
+/// Every screen as (display ID, full area, usable area) in global display
+/// coordinates. gpui's display rectangles are local to each screen, so the
+/// keyboard's placement asks macOS directly.
+pub fn screens() -> Vec<(u64, crate::keyboard_model::Screen)> {
+    #[cfg(target_os = "macos")]
+    {
+        use crate::keyboard_model::{Area, Screen};
+        unsafe extern "C" {
+            fn aca_keyboard_screens(ids: *mut u32, frames: *mut f64, cap: i32) -> i32;
+        }
+        let mut ids = [0u32; 16];
+        let mut frames = [0f64; 16 * 8];
+        let n = unsafe { aca_keyboard_screens(ids.as_mut_ptr(), frames.as_mut_ptr(), 16) };
+        let area = |f: &[f64]| Area {
+            x: f[0] as f32,
+            y: f[1] as f32,
+            w: f[2] as f32,
+            h: f[3] as f32,
+        };
+        (0..n.clamp(0, 16) as usize)
+            .map(|i| {
+                let f = &frames[i * 8..i * 8 + 8];
+                (
+                    u64::from(ids[i]),
+                    Screen {
+                        full: area(&f[..4]),
+                        usable: area(&f[4..]),
+                    },
+                )
+            })
+            .collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        vec![]
+    }
+}
+
+/// A panel's frame as (x, y, width, height) in global display coordinates.
+pub fn panel_frame(title: &str) -> Option<(f64, f64, f64, f64)> {
+    let title = CString::new(title).ok()?;
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn aca_keyboard_panel_frame(
+                title: *const std::ffi::c_char,
+                x: *mut f64,
+                y: *mut f64,
+                w: *mut f64,
+                h: *mut f64,
+            ) -> bool;
+        }
+        let (mut x, mut y, mut w, mut h) = (0., 0., 0., 0.);
+        unsafe { aca_keyboard_panel_frame(title.as_ptr(), &mut x, &mut y, &mut w, &mut h) }
+            .then_some((x, y, w, h))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = title;
+        None
+    }
+}
+
 pub fn move_panel(title: &str, x: f64, y: f64) {
     let Ok(title) = CString::new(title) else {
         return;

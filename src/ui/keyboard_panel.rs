@@ -41,7 +41,10 @@ pub(super) struct Panel {
     rows: Vec<Vec<Key>>,
     selected: (usize, usize),
     shift: bool,
+    /// In global display coordinates, like the pointer, on any screen.
     bounds: Bounds<Pixels>,
+    /// Where it opened, to tell a drag from a placement on another screen.
+    opened: Point<Pixels>,
     drag: bool,
     mouse_down: Option<MousePress>,
     pointer: Option<PointerPress>,
@@ -197,7 +200,7 @@ impl Panel {
         cx.notify();
     }
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.bounds = window.bounds();
+        self.bounds = global_bounds(window);
         if !self.preview
             && (!self.control.current(self.generation)
                 || self.target.as_ref().is_none_or(|target| !target.valid()))
@@ -229,7 +232,7 @@ impl Panel {
 }
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.bounds = window.bounds();
+        self.bounds = global_bounds(window);
         let mut children = Vec::new();
         for (r, row) in self.rows.iter().enumerate() {
             for (c, key) in row.iter().copied().enumerate() {
@@ -355,11 +358,10 @@ impl StudioApp {
                 && (entity.read(cx).generation != snapshot.generation
                     || snapshot.phase == Phase::Hidden);
             if stale {
+                // Saved only after a drag, in global coordinates; opening on
+                // another screen alone must not overwrite the preference.
                 let position = entity.read(cx).bounds.origin;
-                let moved =
-                    entity.read(cx).preferences.position.is_none_or(|p| {
-                        p.x != f32::from(position.x) || p.y != f32::from(position.y)
-                    });
+                let moved = position != entity.read(cx).opened;
                 let _ = handle.update(cx, |_, w, _| w.remove_window());
                 self.keyboard_panel = None;
                 if moved {
@@ -529,7 +531,8 @@ impl StudioApp {
             px(640. * preferences.scale),
             px((52. + rows.len() as f32 * 48.) * preferences.scale),
         );
-        let bounds = Bounds::new(keyboard_place(&preferences, dimensions, cx), dimensions);
+        let (display, local, global) = keyboard_place(&preferences, dimensions, cx);
+        let bounds = Bounds::new(local, dimensions);
         let control = self.studio.keyboard_control.clone();
         let (handle, entity) = gpui_kit::open_window(
             WindowOptions {
@@ -542,6 +545,7 @@ impl StudioApp {
                     ..Default::default()
                 }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                display_id: display,
                 window_background: WindowBackgroundAppearance::Transparent,
                 is_resizable: false,
                 is_minimizable: false,
@@ -559,7 +563,8 @@ impl StudioApp {
                     rows,
                     selected: (0, 0),
                     shift: false,
-                    bounds,
+                    bounds: Bounds::new(global, dimensions),
+                    opened: global,
                     drag: false,
                     mouse_down: None,
                     pointer: None,
@@ -567,6 +572,9 @@ impl StudioApp {
             },
         )
         .map_err(|e| e.to_string())?;
+        // gpui places windows relative to their display; set the exact
+        // global position so it lands where the placement decided.
+        native_keyboard::move_panel(TITLE, f64::from(global.x), f64::from(global.y));
         if !native_keyboard::prepare_panel(TITLE)
             || (!preview && !self.studio.keyboard_control.acknowledge_open(generation))
         {
@@ -671,42 +679,55 @@ mod tests {
     }
 }
 
+/// The keyboard's panel bounds in global display coordinates, the same
+/// space as the pointer, on whichever screen it is.
+fn global_bounds(window: &Window) -> Bounds<Pixels> {
+    match native_keyboard::panel_frame(TITLE) {
+        Some((x, y, w, h)) => Bounds::new(
+            point(px(x as f32), px(y as f32)),
+            size(px(w as f32), px(h as f32)),
+        ),
+        None => window.bounds(),
+    }
+}
+
 /// The keyboard opens on the screen of the focused window (or the pointer's
 /// screen), keeping a dragged position's place relative to its screen.
+/// Returns the gpui display, the origin local to it, and the global origin.
 fn keyboard_place(
     preferences: &keyboard_model::KeyboardPreferences,
     dimensions: Size<Pixels>,
     cx: &App,
-) -> Point<Pixels> {
-    use keyboard_model::{Area, Screen};
-    let area = |b: Bounds<Pixels>| Area {
-        x: f32::from(b.origin.x),
-        y: f32::from(b.origin.y),
-        w: f32::from(b.size.width),
-        h: f32::from(b.size.height),
-    };
-    let screens: Vec<Screen> = cx
-        .displays()
-        .iter()
-        .map(|d| Screen {
-            full: area(d.bounds()),
-            usable: area(d.visible_bounds()),
-        })
-        .collect();
+) -> (Option<DisplayId>, Point<Pixels>, Point<Pixels>) {
+    use keyboard_model::Area;
+    let native = native_keyboard::screens();
+    let screens: Vec<_> = native.iter().map(|(_, s)| *s).collect();
     let window = native_keyboard::front_window().map(|(x, y, w, h)| Area {
         x: x as f32,
         y: y as f32,
         w: w as f32,
         h: h as f32,
     });
-    let (px_, py_) = native_keyboard::pointer_position();
+    let (pointer_x, pointer_y) = native_keyboard::pointer_position();
     let size = (f32::from(dimensions.width), f32::from(dimensions.height));
-    match keyboard_model::keyboard_screen(&screens, window, Some((px_ as f32, py_ as f32))) {
-        Some(i) => {
-            let (x, y) =
-                keyboard_model::keyboard_origin(&screens, screens[i], preferences.position, size);
-            point(px(x), px(y))
-        }
-        None => Bounds::centered(None, dimensions, cx).origin,
-    }
+    let Some(i) = keyboard_model::keyboard_screen(
+        &screens,
+        window,
+        Some((pointer_x as f32, pointer_y as f32)),
+    ) else {
+        let centered = Bounds::centered(None, dimensions, cx).origin;
+        return (None, centered, centered);
+    };
+    let (x, y) = keyboard_model::keyboard_origin(&screens, screens[i], preferences.position, size);
+    let full = screens[i].full;
+    let display = cx
+        .displays()
+        .iter()
+        .map(|d| d.id())
+        .find(|id| u64::from(*id) == native[i].0);
+    (
+        display,
+        point(px(x - full.x), px(y - full.y)),
+        point(px(x), px(y)),
+    )
 }
