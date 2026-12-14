@@ -1,8 +1,40 @@
-<?xml version="1.0" standalone="yes"?><!-- sparkle-sign-warning:
+<?xml version="1.0" standalone="yes"?>
+<!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+-->
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
     <channel>
         <title>ACA</title>
+        <item>
+            <title>0.1.0-preview.9</title>
+            <pubDate>Mon, 14 Dec 2026 05:51:57 +0000</pubDate>
+            <link>https://github.com/facundoPri/air-controller-adapter/releases</link>
+            <sparkle:version>10009</sparkle:version>
+            <sparkle:shortVersionString>0.1.0-preview.9</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[# v0.1.0-preview.9 — New icon
+
+ACA has its own icon: a remote sending a signal, on teal. Nothing else changes.
+
+## Changes
+
+- **App icon.** ACA shows its icon in the Dock, Finder and System Settings instead of the generic app icon. On macOS 26 and later it follows the Dock's icon style: light, dark, clear and tinted. Earlier macOS versions get the same icon in every size from 16 to 1024 pixels.
+- Bundle identifier, signing identity, update feed and configuration are unchanged, so permissions and the **Enable ACA** approval carry over.
+
+## Install
+
+- **From preview.8:** choose **ACA → Check for Updates…** and **Install Update**. ACA quits, is replaced in place and reopens on preview.9.
+- **From earlier versions:** download `ACA-v0.1.0-preview.9-macos-arm64.zip`, extract it and replace `ACA.app` in Applications, as described for preview.8 below.
+
+## What to test
+
+1. **Update.** Check for Updates… offers preview.9, installs it and reopens ACA with no new permission prompt.
+2. **Icon.** The Dock shows the new icon in light and dark mode. If the Dock or Finder still shows the old generic icon, run `killall Dock` once (macOS caches icons).
+
+]]></description>
+            <enclosure url="https://github.com/facundoPri/air-controller-adapter/releases/download/v0.1.0-preview.9/ACA-v0.1.0-preview.9-update.zip" length="12419395" type="application/octet-stream" sparkle:edSignature="p8txc90/WtU2Luzhtr+2NDKOdjZjSf6uU6oZwY0vVPFpUe0XRGz6NPLz/+xPDSY7vpPsM0FE9fmZCVqlPTuWDg=="/>
+        </item>
         <item>
             <title>0.1.0-preview.8</title>
             <pubDate>Mon, 14 Dec 2026 04:32:27 +0000</pubDate>
@@ -43,10 +75,11 @@ Send `~/Library/Logs/ACA/ACA.log` and short notes.
 3. **Fresh install.** Setup asks for Input Monitoring once, for ACA only.
 
 ]]></description>
-            <enclosure url="https://github.com/facundoPri/air-controller-adapter/releases/download/v0.1.0-preview.8/ACA-v0.1.0-preview.8-update.zip" length="9886010" type="application/octet-stream" sparkle:edSignature="1B4Wfu8t23kc2hUf/A95eCTO++A3Z/j66PeyIk71Gl+TXOTScVCyDZFEKncmUFP6dCQ7M+iHx8R/PI8kRO1hBg=="></enclosure>
+            <enclosure url="https://github.com/facundoPri/air-controller-adapter/releases/download/v0.1.0-preview.8/ACA-v0.1.0-preview.8-update.zip" length="9886010" type="application/octet-stream" sparkle:edSignature="1B4Wfu8t23kc2hUf/A95eCTO++A3Z/j66PeyIk71Gl+TXOTScVCyDZFEKncmUFP6dCQ7M+iHx8R/PI8kRO1hBg=="/>
         </item>
     </channel>
-</rss><!-- sparkle-signatures:
-edSignature: Hl0UYVHB3kbM4eAr7wA2vkSnueihAL5XYnn/Gnjqs5DftjVbTnB3AhnT0bGl6u31X5ks/6Vj/GMRKXfDWjctDg==
-length: 3569
+</rss>
+<!-- sparkle-signatures:
+edSignature: 5UDbbvE6/wdr5HG+RMtmoLOLxncc18J1c9PNeJ4W/9XoYTvyewePfj/pO6Toa2IIhbTl8ykIXRPtDUxxYOVXDQ==
+length: 5631
 -->
