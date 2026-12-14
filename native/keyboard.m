@@ -281,3 +281,66 @@ bool aca_keyboard_take_outside_click(void) {
 bool aca_keyboard_self_active(void) {
     return NSRunningApplication.currentApplication.active;
 }
+
+// The frontmost app's front window, in global display coordinates. Window
+// bounds need no extra permission; titles are never read.
+bool aca_keyboard_front_window(double *x, double *y, double *w, double *h) {
+    @autoreleasepool {
+        NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+        if (!front) return false;
+        pid_t pid = front.processIdentifier;
+        CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+        if (!list) return false;
+        bool found = false;
+        for (NSDictionary *info in (__bridge NSArray *)list) {
+            if ([info[(id)kCGWindowOwnerPID] intValue] != pid || [info[(id)kCGWindowLayer] intValue] != 0) continue;
+            CGRect bounds;
+            if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(id)kCGWindowBounds], &bounds)) continue;
+            if (bounds.size.width < 50 || bounds.size.height < 50) continue;
+            *x = bounds.origin.x; *y = bounds.origin.y; *w = bounds.size.width; *h = bounds.size.height;
+            found = true;
+            break; // front to back: the first is the focused one
+        }
+        CFRelease(list);
+        return found;
+    }
+}
+
+// Global display coordinates have their origin at the primary screen's top
+// left with y down, like CGEvent and CGWindowList. AppKit's are bottom-left.
+static CGFloat primary_height(void) { return NSScreen.screens.firstObject.frame.size.height; }
+
+// Each screen's display ID, full frame and usable frame (no menu bar, no
+// Dock), as 8 doubles per screen in global coordinates. Returns the count.
+int aca_keyboard_screens(uint32_t *ids, double *frames, int cap) {
+    @autoreleasepool {
+        CGFloat top = primary_height();
+        int n = 0;
+        for (NSScreen *screen in NSScreen.screens) {
+            if (n >= cap) break;
+            NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
+            if (!number) continue;
+            NSRect f = screen.frame, v = screen.visibleFrame;
+            ids[n] = number.unsignedIntValue;
+            double *o = frames + n * 8;
+            o[0] = f.origin.x; o[1] = top - f.origin.y - f.size.height; o[2] = f.size.width; o[3] = f.size.height;
+            o[4] = v.origin.x; o[5] = top - v.origin.y - v.size.height; o[6] = v.size.width; o[7] = v.size.height;
+            n++;
+        }
+        return n;
+    }
+}
+
+// The keyboard panel's frame in global coordinates, on whichever screen.
+bool aca_keyboard_panel_frame(const char *title, double *x, double *y, double *w, double *h) {
+    NSString *name = [NSString stringWithUTF8String:title];
+    for (NSWindow *window in NSApp.windows) {
+        if ([window.title isEqualToString:name] && [window isKindOfClass:NSPanel.class]) {
+            NSRect f = window.frame;
+            *x = f.origin.x; *y = primary_height() - f.origin.y - f.size.height;
+            *w = f.size.width; *h = f.size.height;
+            return true;
+        }
+    }
+    return false;
+}
