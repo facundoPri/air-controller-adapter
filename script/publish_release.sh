@@ -2,6 +2,9 @@
 # Publishes a ZIP made by script/package_unified.sh as the GitHub pre-release
 # v<Cargo.toml version>, and adds it to the update feed that "Check for
 # Updates…" reads: appcast.xml on the `appcast` branch of this repository.
+# Sparkle needs ACA.app at the top of its archive, so the release carries a
+# second ZIP for updates, ACA-v<version>-update.zip, made once from the same
+# signed app and kept next to the packaged ZIP.
 #
 #  1. Checks the ZIP is this version (CFBundleShortVersionString, a growing
 #     CFBundleVersion, build ID v<version>) and was built for the public feed.
@@ -47,6 +50,8 @@ version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
 tag="v$version"
 build="$(sh script/bundle_version.sh "$version")"
 zip_name="ACA-$tag-macos-arm64.zip"
+update_name="ACA-$tag-update.zip"
+update_zip="$(dirname "$source_zip")/$update_name"
 sparkle="$(sh script/sparkle.sh)"
 
 work="$(mktemp -d)"
@@ -92,9 +97,17 @@ if [[ -f "$work/feed/appcast.xml" ]]; then
   fi
 fi
 
-# 2. Sign the ZIP and the feed. generate_appcast keeps the feed's other items.
-cp "$source_zip" "$work/feed/$zip_name"
-cp "$notes" "$work/feed/${zip_name%.zip}.md"
+# 2. Sign the update ZIP and the feed. generate_appcast keeps the feed's
+# other items.
+if [[ ! -f "$update_zip" ]]; then
+  ditto -x -k "$source_zip" "$work/app"
+  codesign --verify --deep --strict "$work/app/ACA/ACA.app"
+  ditto --noextattr --norsrc -c -k --keepParent "$work/app/ACA/ACA.app" "$work/$update_name"
+  mv "$work/$update_name" "$update_zip"
+fi
+cp "$source_zip" "$work/$zip_name"
+cp "$update_zip" "$work/feed/$update_name"
+cp "$notes" "$work/feed/${update_name%.zip}.md"
 download_prefix="${ACA_TEST_DOWNLOAD_URL:-https://github.com/$repo/releases/download/$tag/}"
 "$sparkle/bin/generate_appcast" "${key[@]}" \
   --download-url-prefix "$download_prefix" \
@@ -102,19 +115,19 @@ download_prefix="${ACA_TEST_DOWNLOAD_URL:-https://github.com/$repo/releases/down
   --embed-release-notes \
   --maximum-deltas 0 \
   "$work/feed"
-signature="$(awk -v build="$build" -v zip="$zip_name" '
+signature="$(awk -v build="$build" -v zip="$update_name" '
   /<item>/ { item = "" } { item = item $0 "\n" }
   /<\/item>/ && index(item, "<sparkle:version>" build "</sparkle:version>") {
     if (!index(item, "/" zip "\"")) { print "wrong-url"; exit }
     match(item, /sparkle:edSignature="[^"]*"/)
     print substr(item, RSTART + 21, RLENGTH - 22); exit
   }' "$work/feed/appcast.xml")"
-[[ -n "$signature" && "$signature" != wrong-url ]] || fail "the feed has no item for $zip_name (bundle $build)"
-swift script/ed25519_verify.swift "$public_key" "$work/feed/$zip_name" "$signature"
+[[ -n "$signature" && "$signature" != wrong-url ]] || fail "the feed has no item for $update_name (bundle $build)"
+swift script/ed25519_verify.swift "$public_key" "$work/feed/$update_name" "$signature"
 "$sparkle/bin/sign_update" --verify "${key[@]}" "$work/feed/appcast.xml"
 
 if [[ -n "$test_dir" ]]; then
-  cp "$work/feed/$zip_name" "$work/feed/appcast.xml" "$test_dir/"
+  cp "$work/feed/$update_name" "$work/feed/appcast.xml" "$test_dir/"
   echo "test feed: $test_dir/appcast.xml ($tag, bundle $build)"
   exit 0
 fi
@@ -125,19 +138,24 @@ git diff --quiet HEAD -- || fail "commit or discard local changes first"
 [[ -n "$(git branch -r --contains "$head")" ]] || fail "push $head first"
 if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
   [[ "$(git ls-remote origin "refs/tags/$tag" | cut -f 1)" == "$head" ]] || fail "tag $tag is not this commit"
-  if gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name' | grep -qxF "$zip_name"; then
-    echo "release $tag already has $zip_name"
-  else
-    gh release upload "$tag" "$work/feed/$zip_name" --repo "$repo"
-  fi
+  assets="$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name')"
+  for file in "$work/$zip_name" "$work/feed/$update_name"; do
+    if grep -qxF "$(basename "$file")" <<<"$assets"; then
+      echo "release $tag already has $(basename "$file")"
+    else
+      gh release upload "$tag" "$file" --repo "$repo"
+    fi
+  done
 else
-  gh release create "$tag" "$work/feed/$zip_name" --repo "$repo" --target "$head" \
+  gh release create "$tag" "$work/$zip_name" "$work/feed/$update_name" --repo "$repo" --target "$head" \
     --prerelease --title "$title" --notes-file "$notes"
 fi
-url="${download_prefix}$zip_name"
-curl -fsSL --retry 5 --retry-all-errors -o "$work/check.zip" "$url"
-[[ "$(sha_of "$work/check.zip")" == "$(sha_of "$work/feed/$zip_name")" ]] \
-  || fail "$url does not serve this ZIP; the release kept an earlier upload, so do not publish this feed"
+for file in "$work/$zip_name" "$work/feed/$update_name"; do
+  url="${download_prefix}$(basename "$file")"
+  curl -fsSL --retry 5 --retry-all-errors -o "$work/check.zip" "$url"
+  [[ "$(sha_of "$work/check.zip")" == "$(sha_of "$file")" ]] \
+    || fail "$url does not serve $file; the release kept an earlier upload, so the feed was not published"
+done
 
 # 4. The feed: one commit on top of the one it extended.
 blob="$(git hash-object -w "$work/feed/appcast.xml")"
@@ -151,5 +169,5 @@ parent=()
 commit="$(git commit-tree "$tree" ${parent[@]+"${parent[@]}"} -m "ACA $tag")"
 git push origin "$commit:refs/heads/$feed_branch" \
   || fail "the feed changed since it was read; run this script again"
-echo "published $tag: $url"
+echo "published $tag: https://github.com/$repo/releases/tag/$tag"
 echo "feed: $feed_url (GitHub may serve the previous copy for a few minutes)"
