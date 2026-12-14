@@ -35,7 +35,7 @@ STAGE=$(mktemp -d "${TMPDIR:-/tmp/}aca-unified-package.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT HUP INT TERM
 mkdir -p "$STAGE/ACA" "$ROOT/dist/releases/local"
 ditto --noextattr --norsrc "$APP" "$STAGE/ACA/ACA.app"
-cp README.md RELEASE_NOTES.md THIRD_PARTY_NOTICES.md "$DIST/BUILD.txt" "$STAGE/ACA/"
+cp README.md RELEASE_NOTES.md LICENSE THIRD_PARTY_NOTICES.md "$DIST/BUILD.txt" "$STAGE/ACA/"
 mkdir -p "$STAGE/ACA/assets/screenshots"
 cp assets/logo.png "$STAGE/ACA/assets/"
 cp assets/screenshots/*.jpg "$STAGE/ACA/assets/screenshots/"
