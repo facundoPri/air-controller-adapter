@@ -213,7 +213,7 @@ int aca_service_run(char *error, size_t cap) {
                     // while this reader kept running the old executable. Exit
                     // so launchd starts the executable now on disk next time.
                     if (stale && !occupied) {
-                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), queue, ^{ exit(0); });
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), queue, ^{ if (!occupied) exit(0); });
                     }
                     return;
                 }

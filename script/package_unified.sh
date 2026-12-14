@@ -14,6 +14,11 @@ BUILD=${INFO#managed-reader }
 [ ! -e "$APP/Contents/Library/Helpers" ] || { echo 'Unexpected helper bundle' >&2; exit 1; }
 plutil -lint "$APP/Contents/Library/LaunchDaemons/dev.facundo.ACA.Reader.plist" >/dev/null
 [ "$(plutil -extract BundleProgram raw "$APP/Contents/Library/LaunchDaemons/dev.facundo.ACA.Reader.plist")" = Contents/MacOS/ReadyForAirStudio ]
+# The retired label must ship so the upgrade can unregister it, and must never run the reader.
+RETIRED="$APP/Contents/Library/LaunchDaemons/dev.facundo.ReadyForAirCapture.plist"
+plutil -lint "$RETIRED" >/dev/null
+[ "$(plutil -extract ProgramArguments.1 raw "$RETIRED")" = --retired-service ]
+if plutil -extract MachServices xml1 -o - "$RETIRED" >/dev/null 2>&1; then echo "Retired plist must not offer a Mach service" >&2; exit 1; fi
 "$EXE" --verify-capture
 codesign --verify --deep --strict "$APP"
 STAGE=$(mktemp -d "${TMPDIR:-/tmp/}aca-unified-package.XXXXXX")

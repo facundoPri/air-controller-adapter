@@ -56,8 +56,11 @@ pub enum Legacy {
     Gone,
     /// Found registered; removal is running.
     Removing,
-    /// Removal failed with this message.
+    /// Removal failed with this message; setup offers to try again.
     Failed(String),
+    /// Removal failed repeatedly. Setup no longer waits on it; Connection
+    /// reports it.
+    Stuck(String),
 }
 
 /// What ACA knows right now. `asked_*` are explicit clicks in this run.
@@ -125,7 +128,10 @@ fn steps(f: &Facts) -> Vec<Step> {
 fn done(step: Step, f: &Facts) -> bool {
     match step {
         Step::MoveToApplications => !f.translocated,
-        Step::EnableService => f.service == Some(Status::Enabled) && f.legacy == Legacy::Gone,
+        Step::EnableService => {
+            f.service == Some(Status::Enabled)
+                && matches!(f.legacy, Legacy::Gone | Legacy::Stuck(_))
+        }
         Step::InputMonitoring => f.input.allowed() && (!f.managed || f.reader_input.allowed()),
         Step::Accessibility => f.accessibility,
     }
@@ -410,6 +416,10 @@ mod tests {
         let g = guide(&f).unwrap();
         assert_eq!(g.action, Some(Action::RemoveOldReader));
         assert!(g.status.contains("Operation not permitted"));
+        f.legacy = Legacy::Gone;
+        // After repeated failures setup moves on; Connection reports it.
+        f.legacy = Legacy::Stuck("Operation not permitted".into());
+        assert_ne!(current(&f), Some(Step::EnableService));
         f.legacy = Legacy::Gone;
         assert_eq!(current(&f), Some(Step::InputMonitoring));
     }

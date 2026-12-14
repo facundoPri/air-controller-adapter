@@ -25,6 +25,14 @@ use std::{
 
 /// Written in the data folder once an old reader service was found.
 pub const MARKER: &str = "upgraded-from-aca-reader";
+/// Written once the old helper's privacy entries were reset. Until then every
+/// launch tries again, also when the old service was already removed by hand
+/// (Connection → Remove background service in preview.7) or by an earlier run
+/// that stopped before the reset.
+pub const RESET_MARKER: &str = "old-reader-entries-reset";
+/// Failed removals after which setup stops blocking on the old service and
+/// only reports it.
+pub const ATTEMPTS: u32 = 2;
 /// The retired helper's bundle identifier.
 pub const OLD_READER_ID: &str = "dev.facundo.ReadyForAirCapture";
 
@@ -54,6 +62,7 @@ pub struct Migration {
     state: Arc<Mutex<Legacy>>,
     upgraded: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    failures: Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl Migration {
@@ -109,28 +118,40 @@ impl Migration {
         forget_permissions: impl Fn() -> Result<(), String>,
     ) {
         let old = status();
-        if plan(old) == Plan::Nothing {
-            *self.state.lock().unwrap() = Legacy::Gone;
-            return;
-        }
-        let _ = std::fs::write(root.join(MARKER), b"");
-        self.upgraded.store(true, Ordering::Release);
-        *self.state.lock().unwrap() = Legacy::Removing;
-        crate::launch_log::write(&format!(
-            "migration: old ACA Reader service {old:?}; removing it"
-        ));
-        let result = unregister();
-        crate::launch_log::write(&format!("migration: old service removed={result:?}"));
-        *self.state.lock().unwrap() = match result {
-            Ok(()) => {
-                let forgot = forget_permissions();
-                crate::launch_log::write(&format!(
-                    "migration: old ACA Reader privacy entries reset={forgot:?}"
-                ));
-                Legacy::Gone
+        if plan(old) == Plan::Remove {
+            let _ = std::fs::write(root.join(MARKER), b"");
+            self.upgraded.store(true, Ordering::Release);
+            *self.state.lock().unwrap() = Legacy::Removing;
+            crate::launch_log::write(&format!(
+                "migration: old ACA Reader service {old:?}; removing it"
+            ));
+            let mut result = unregister();
+            // A removal that timed out may still have completed.
+            if result.is_err() && plan(status()) == Plan::Nothing {
+                result = Ok(());
             }
-            Err(error) => Legacy::Failed(error),
-        };
+            crate::launch_log::write(&format!("migration: old service removed={result:?}"));
+            if let Err(error) = result {
+                let failures = self.failures.fetch_add(1, Ordering::AcqRel) + 1;
+                *self.state.lock().unwrap() = if failures >= ATTEMPTS {
+                    Legacy::Stuck(error)
+                } else {
+                    Legacy::Failed(error)
+                };
+                // Entries are only reset once the old service is really gone.
+                return;
+            }
+        }
+        if !root.join(RESET_MARKER).exists() {
+            let forgot = forget_permissions();
+            crate::launch_log::write(&format!(
+                "migration: old ACA Reader privacy entries reset={forgot:?}"
+            ));
+            if forgot.is_ok() {
+                let _ = std::fs::write(root.join(RESET_MARKER), b"");
+            }
+        }
+        *self.state.lock().unwrap() = Legacy::Gone;
     }
 }
 
@@ -252,6 +273,8 @@ mod tests {
         assert_eq!(m.state(), Legacy::Gone);
         assert!(!m.upgraded());
         assert!(!root.join(MARKER).exists());
+        // A Mac that never had the old reader still gets one reset, then never again.
+        assert!(root.join(RESET_MARKER).exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -302,6 +325,7 @@ mod tests {
         // A second run (Remove old reader) can still succeed.
         m.run(&root, || Status::RequiresApproval, || Ok(()), || Ok(()));
         assert_eq!(m.state(), Legacy::Gone);
+        assert!(root.join(RESET_MARKER).exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -344,5 +368,78 @@ mod tests {
         assert_eq!(failed, Err("denied; with a placeholder: denied".into()));
         assert!(!root.join(".old-reader").exists());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_old_service_removed_by_hand_still_has_its_entries_reset_until_it_works() {
+        let root = root();
+        let m = Migration::new(&root);
+        let resets = Cell::new(0);
+        let reset = |ok: bool| {
+            resets.set(resets.get() + 1);
+            if ok {
+                Ok(())
+            } else {
+                Err("tccutil failed".to_string())
+            }
+        };
+        m.run(
+            &root,
+            || Status::NotRegistered,
+            || unreachable!(),
+            || reset(false),
+        );
+        assert_eq!(m.state(), Legacy::Gone);
+        assert!(!root.join(RESET_MARKER).exists());
+        m.run(
+            &root,
+            || Status::NotRegistered,
+            || unreachable!(),
+            || reset(true),
+        );
+        m.run(
+            &root,
+            || Status::NotRegistered,
+            || unreachable!(),
+            || reset(true),
+        );
+        assert_eq!(resets.get(), 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_removal_that_finished_late_counts_and_repeated_failures_stop_blocking() {
+        let root = root();
+        let m = Migration::new(&root);
+        let calls = Cell::new(0);
+        // Times out, but the second status check shows it is gone.
+        m.run(
+            &root,
+            || {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    Status::Enabled
+                } else {
+                    Status::NotRegistered
+                }
+            },
+            || Err("timed out".into()),
+            || Ok(()),
+        );
+        assert_eq!(m.state(), Legacy::Gone);
+
+        let root2 = super::tests::root();
+        let m = Migration::new(&root2);
+        for _ in 0..ATTEMPTS {
+            m.run(
+                &root2,
+                || Status::Enabled,
+                || Err("denied".into()),
+                || Ok(()),
+            );
+        }
+        assert_eq!(m.state(), Legacy::Stuck("denied".into()));
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(root2).unwrap();
     }
 }

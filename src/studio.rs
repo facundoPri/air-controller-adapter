@@ -1848,6 +1848,17 @@ impl Studio {
             self.migration.forget(&self.root);
             self.diagnostic(&format!("setup finished {}", self.permission_summary()));
         }
+        // Set up without the guide ever showing (the new service was already
+        // enabled): the upgrade explanation is no longer needed either.
+        if guide.is_none()
+            && self.migration.upgraded()
+            && matches!(
+                self.migration.state(),
+                crate::setup::Legacy::Gone | crate::setup::Legacy::Stuck(_)
+            )
+        {
+            self.migration.forget(&self.root);
+        }
         self.setup_was_open = guide
             .as_ref()
             .is_some_and(|g| self.setup_was_open || g.action.is_some());
@@ -2152,7 +2163,12 @@ impl Studio {
             service_error: {
                 #[cfg(feature = "managed-reader")]
                 {
-                    self.launcher.last_error.clone()
+                    self.launcher.last_error.clone().or_else(|| match self.migration.state() {
+                        crate::setup::Legacy::Stuck(error) => Some(format!(
+                            "The previous ACA Reader service could not be removed: {error} Switch off the older ACA entry in Login Items & Extensions, or restart the Mac and open ACA again."
+                        )),
+                        _ => None,
+                    })
                 }
                 #[cfg(not(feature = "managed-reader"))]
                 {
