@@ -19,3 +19,4 @@ diagnostics/
 /docs/*
 !/docs/agents/
 !/docs/adr/
+!/docs/RELEASING.md
